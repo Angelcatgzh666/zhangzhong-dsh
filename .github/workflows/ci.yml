@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: PC Bridge tests (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run bridge test suite
+        working-directory: 源码/bridge
+        run: node --test test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs
+
+  relay:
+    name: Relay audit (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run relay security and performance audit
+        working-directory: 源码/relay
+        run: python audit_relay.py

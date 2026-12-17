@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""掌中DSH Relay 本地安全压测 + 性能压测（不接触真实服务器/真实会话）。
+
+用法：
+  python audit_relay.py [--relay 路径到 relay.py]
+输出 JSON 报告到 stdout；每个用例打印 PASS/FAIL 与可复现数据。
+"""
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+TOKEN = "audit-bridge-token-" + base64.urlsafe_b64encode(os.urandom(12)).decode().rstrip("=")
+API = "/api/dsh-relay/v1"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class WS:
+    def __init__(self, port, headers=None, path=API + "/ws"):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        lines = [
+            f"GET {path} HTTP/1.1",
+            f"Host: 127.0.0.1:{port}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {key}",
+            "Sec-WebSocket-Version: 13",
+        ]
+        for k, v in (headers or {}).items():
+            lines.append(f"{k}: {v}")
+        self.s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        self.status = int(buf.split(b" ")[1]) if buf.startswith(b"HTTP/") else 0
+        self.buf = buf.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in buf else b""
+
+    def send(self, text):
+        data = text.encode()
+        mask = os.urandom(4)
+        hdr = bytearray([0x81])
+        n = len(data)
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr += struct.pack(">H", n)
+        else:
+            hdr.append(0x80 | 127)
+            hdr += struct.pack(">Q", n)
+        hdr += mask
+        self.s.sendall(bytes(hdr) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def _read_exact(self, n):
+        out = self.buf[:n]
+        self.buf = self.buf[n:]
+        while len(out) < n:
+            chunk = self.s.recv(n - len(out))
+            if not chunk:
+                raise EOFError("closed")
+            out += chunk
+        return out
+
+    def recv(self, timeout=3):
+        self.s.settimeout(timeout)
+        while True:
+            b1, b2 = self._read_exact(2)
+            op = b1 & 0x0F
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read_exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read_exact(8))[0]
+            masked = b2 & 0x80
+            mask = self._read_exact(4) if masked else None
+            payload = self._read_exact(ln)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 9:  # ping -> pong
+                self.s.sendall(bytes([0x8A, 0x80]) + os.urandom(4))
+                continue
+            if op == 1:
+                return json.loads(payload.decode())
+
+    def close(self):
+        try:
+            self.s.close()
+        except Exception:
+            pass
+
+
+def http_req(port, method, path, body=None, headers=None, timeout=5):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    h = {"Content-Type": "application/json"}
+    h.update(headers or {})
+    c.request(method, path, body=body, headers=h)
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    try:
+        return r.status, json.loads(data.decode())
+    except Exception:
+        return r.status, data.decode(errors="replace")
+
+
+def ws_auth(port, role, token=TOKEN):
+    w = WS(port)
+    assert w.status == 101, f"handshake {w.status}"
+    w.send(json.dumps({"type": "auth", "role": role, "token": token}))
+    a = w.recv()
+    assert a.get("type") == "auth.ok", a
+    return w
+
+
+def rss_mb(pid):
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+        c = PMC()
+        c.cb = ctypes.sizeof(PMC)
+        h = ctypes.windll.kernel32.OpenProcess(0x1000 | 0x0400, False, pid)
+        ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb)
+        ctypes.windll.kernel32.CloseHandle(h)
+        return round(c.WorkingSetSize / 1048576.0, 1), round(c.PeakWorkingSetSize / 1048576.0, 1)
+    except Exception:
+        return None, None
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--relay", default=os.path.join(here, "relay.py"))
+    args = ap.parse_args()
+    port = free_port()
+    data_dir = tempfile.mkdtemp(prefix="dsh-relay-audit-")
+    env = os.environ.copy()
+    env["DSH_RELAY_BRIDGE_TOKEN"] = TOKEN
+    proc = subprocess.Popen([sys.executable, args.relay, "--host", "127.0.0.1", "--port", str(port), "--data-dir", data_dir],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    results = []
+
+    def record(name, ok, detail):
+        results.append({"case": name, "pass": bool(ok), "detail": detail})
+        print(("PASS " if ok else "FAIL ") + name + " :: " + str(detail))
+
+    try:
+        for _ in range(100):
+            try:
+                st, _ = http_req(port, "GET", API + "/health")
+                if st == 200:
+                    break
+            except Exception:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("relay did not start")
+
+        # 1. health minimal
+        st, body = http_req(port, "GET", API + "/health")
+        record("P7-5 health minimal", st == 200 and body == {"ok": True}, f"status={st} body={body}")
+
+        # 2. status auth
+        st1, b1 = http_req(port, "GET", API + "/status")
+        st2, b2 = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
+        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.3.0",
+               f"noauth={st1} auth={st2} version={b2.get('version')}")
+
+        # 3. WS Origin rejection
+        w = WS(port, {"Origin": "https://evil.example"})
+        record("P7-6 evil Origin rejected", w.status == 403, f"status={w.status}")
+        w.close()
+        w = WS(port, {"Origin": "https://app.example"})
+        w.close()
+        record("P7-6 whitelist disabled rejects all browser origins", w.status == 403, f"status={w.status}")
+
+        # 4. per-IP conn cap = 8
+        conns = []
+        for i in range(8):
+            w = ws_auth(port, "bridge-ctl")
+            conns.append(w)
+        w9 = WS(port)
+        record("P7-6 per-IP WS conn cap=8", w9.status == 429, f"9th handshake status={w9.status}")
+        w9.close()
+        for c in conns:
+            c.close()
+        time.sleep(0.2)
+
+        # 5. pair register TTL clamp + 8-digit success + one-time（先测成功路径，避免后面限速桶耗尽）
+        ctl = ws_auth(port, "bridge-ctl")
+        ttl = 1800  # 企图注册超长 TTL，relay 应收敛到 300
+        ctl.send(json.dumps({"type": "ctrl", "op": "pair.register", "codeHash": "a" * 64, "expiresInSec": ttl}))
+        ack = ctl.recv()
+        exp_ms = int(ack.get("expiresAt", 0)) - int(time.time() * 1000)
+        record("P7-7 TTL clamp <=300s", ack.get("op") == "pair.registered" and exp_ms <= 305000,
+               f"requested={ttl}s granted≈{round(exp_ms / 1000)}s")
+        ctl.close()
+
+        code = "12345678"
+        ch = hashlib.sha256(code.encode()).hexdigest()
+        ctl = ws_auth(port, "bridge-ctl")
+        ctl.send(json.dumps({"type": "ctrl", "op": "pair.register", "codeHash": ch, "expiresInSec": 30}))
+        ctl.recv()
+        st, b = http_req(port, "POST", API + "/pair", json.dumps({"code": code, "deviceName": "audit-phone"}).encode(),
+                         headers={"X-Real-IP": "203.0.113.9"})
+        ok_pair = st == 200 and b.get("deviceToken")
+        st2, b2 = http_req(port, "POST", API + "/pair", json.dumps({"code": code, "deviceName": "audit-phone"}).encode(),
+                           headers={"X-Real-IP": "203.0.113.9"})
+        record("P7-7 8-digit pair works once", bool(ok_pair) and st2 == 410, f"first={st} second={st2}")
+        ctl.close()
+
+        # 5b. P10-3 trusted proxy CIDR: only trust forwarding headers from configured proxies
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("relay_mod", args.relay)
+        relay_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(relay_mod)
+        nets = relay_mod.parse_trusted_proxies("127.0.0.0/8,::1/128,172.16.0.0/12")
+        hdr = {"x-real-ip": "203.0.113.77", "x-forwarded-for": "198.51.100.1, 203.0.113.77"}
+        ip_trusted = relay_mod.resolve_client_ip("172.18.0.5", hdr, nets)
+        ip_untrusted = relay_mod.resolve_client_ip("198.51.100.9", hdr, nets)
+        ip_loop = relay_mod.resolve_client_ip("127.0.0.1", {"x-forwarded-for": "198.51.100.1, 203.0.113.88"}, nets)
+        ip_bad = relay_mod.resolve_client_ip("198.51.100.9", {"x-real-ip": "not an ip"}, nets)
+        record("P10-3 trusted proxy CIDR parsing",
+               ip_trusted == "203.0.113.77" and ip_untrusted == "198.51.100.9" and ip_loop == "203.0.113.88" and ip_bad == "198.51.100.9",
+               f"trusted={ip_trusted} untrusted={ip_untrusted} loopback_xff={ip_loop} spoof_rejected={ip_bad}")
+
+        # 6. pair rate limit: per real IP via X-Real-IP
+        bad = json.dumps({"code": "00000000", "deviceName": "audit"}).encode()
+        codes_a = []
+        for _ in range(11):
+            st, _ = http_req(port, "POST", API + "/pair", body=bad, headers={"X-Real-IP": "203.0.113.7"})
+            codes_a.append(st)
+        st_b, _ = http_req(port, "POST", API + "/pair", body=bad, headers={"X-Real-IP": "203.0.113.8"})
+        record("P7-1 per-IP pair rate limit 10/min + isolation",
+               codes_a[:10] == [410] * 10 and codes_a[10] == 429 and st_b == 410,
+               f"ipA={codes_a} ipB={st_b}")
+
+        # 7. global bucket: 60/min across distinct IPs
+        global_codes = []
+        for i in range(60):
+            st, _ = http_req(port, "POST", API + "/pair", body=bad, headers={"X-Real-IP": f"198.51.100.{i + 1}"})
+            global_codes.append(st)
+        record("P7-1 global pair bucket 60/min", 429 in global_codes,
+               f"429_at={global_codes.index(429) + 1 if 429 in global_codes else None} of 60 new IPs")
+
+        # 8. queue sanitize: bridge notify while device offline
+        br = ws_auth(port, "bridge")
+        secret = "TOP-SECRET-TITLE-9F3A"
+        br.send(json.dumps({"type": "evt", "event": "notify",
+                            "data": {"kind": "turn_done", "sessionId": "session-audit", "title": secret,
+                                     "body": "secret-body-" + secret, "ts": int(time.time() * 1000)}}))
+        time.sleep(0.4)
+        state_raw = ""
+        for _ in range(20):
+            try:
+                state_raw = open(os.path.join(data_dir, "state.json"), encoding="utf-8").read()
+                if "queue" in state_raw:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        leaked = secret in state_raw or ("secret-body" in state_raw)
+        record("P7-2 offline queue has no plaintext title/body", not leaked,
+               f"state_bytes={len(state_raw)} leaked={leaked} queue_snippet={state_raw[state_raw.find('queue'):state_raw.find('queue') + 220] if 'queue' in state_raw else ''}")
+        br.close()
+
+        # 9. performance: HTTP /health latency & concurrency
+        lat = []
+        for _ in range(300):
+            t0 = time.perf_counter()
+            http_req(port, "GET", API + "/health")
+            lat.append((time.perf_counter() - t0) * 1000)
+        lat.sort()
+        p50, p95, p99 = lat[150], lat[int(len(lat) * 0.95)], lat[int(len(lat) * 0.99)]
+
+        conc_lat = []
+        lock = threading.Lock()
+        errs = []
+
+        def worker():
+            local = []
+            for _ in range(100):
+                t0 = time.perf_counter()
+                try:
+                    st, _ = http_req(port, "GET", API + "/health")
+                    if st != 200:
+                        raise RuntimeError(str(st))
+                except Exception as e:
+                    errs.append(str(e))
+                local.append((time.perf_counter() - t0) * 1000)
+            with lock:
+                conc_lat.extend(local)
+
+        t0 = time.perf_counter()
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        elapsed = time.perf_counter() - t0
+        conc_lat.sort()
+        rss, peak = rss_mb(proc.pid)
+        perf = {
+            "seq_300_health_ms": {"p50": round(p50, 2), "p95": round(p95, 2), "p99": round(p99, 2)},
+            "concurrent_10x100": {"total": len(conc_lat), "errors": len(errs), "seconds": round(elapsed, 2),
+                                  "rps": round(len(conc_lat) / elapsed, 1),
+                                  "p50_ms": round(conc_lat[len(conc_lat) // 2], 2),
+                                  "p95_ms": round(conc_lat[int(len(conc_lat) * 0.95)], 2),
+                                  "p99_ms": round(conc_lat[int(len(conc_lat) * 0.99)], 2)},
+            "relay_rss_mb": rss, "relay_peak_rss_mb": peak,
+        }
+        record("perf HTTP 1000 req 10 concurrent no errors", len(errs) == 0 and len(conc_lat) == 1000,
+               json.dumps(perf, ensure_ascii=False))
+
+        # 10. WS ping latency (50 sequential)
+        w = ws_auth(port, "bridge-ctl")
+        pl = []
+        for _ in range(50):
+            t0 = time.perf_counter()
+            w.send(json.dumps({"type": "ping"}))
+            pong = w.recv()
+            assert pong.get("type") == "pong"
+            pl.append((time.perf_counter() - t0) * 1000)
+        w.close()
+        pl.sort()
+        record("perf WS ping 50", True,
+               f"p50={round(pl[25], 2)}ms p95={round(pl[47], 2)}ms p99={round(pl[49], 2)}ms")
+
+        # 11. oversized HTTP body rejected
+        st, b = http_req(port, "POST", API + "/pair", body=b"x" * (65 * 1024), headers={"X-Real-IP": "203.0.113.10"})
+        record("HTTP body cap 64KB", st == 413, f"status={st}")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+        shutil.rmtree(data_dir, ignore_errors=True)
+
+    failed = [r for r in results if not r["pass"]]
+    print(json.dumps({"total": len(results), "failed": len(failed), "results": results}, ensure_ascii=False, indent=2))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,262 @@
+// 与 Relay 中转之间的 WebSocket 连接（Node 24 内置 WebSocket，客户端出站），
+// 支持首帧鉴权、请求/响应关联、自动重连退避；桥与模拟手机客户端共用。
+import { EventEmitter } from "node:events";
+
+const AUTH_TIMEOUT_MS = 15_000;
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30_000;
+
+export class RelayClient extends EventEmitter {
+  /**
+   * @param {object} o
+   * @param {string} o.url     ws(s)://.../api/dsh-relay/v1/ws
+   * @param {"bridge"|"bridge-ctl"|"device"} o.role
+   * @param {string} o.token   bridgeToken 或 deviceToken
+   * @param {boolean} [o.autoReconnect]
+   * @param {string} [o.name]  设备名等可读标识
+   */
+  constructor(o) {
+    super();
+    this.url = o.url;
+    this.role = o.role;
+    this.token = o.token;
+    this.name = o.name || "";
+    this.autoReconnect = o.autoReconnect !== false;
+    this.logger = o.logger || (() => {});
+    this.ws = null;
+    this.authed = false;
+    this._closed = false;
+    this._fatal = false;
+    this._attempts = 0;
+    this._seq = 0;
+    this._pending = new Map();
+    this._connectPromise = null;
+    this._reconnectTimer = null;
+    this._requestHandler = null;
+  }
+
+  onRequest(fn) {
+    this._requestHandler = fn;
+  }
+
+  isConnected() {
+    return Boolean(this.ws && this.authed);
+  }
+
+  /** 发起一次连接（含鉴权），成功时 resolve 服务端的 auth.ok。 */
+  connect() {
+    if (this._closed) return Promise.reject(new Error("客户端已关闭"));
+    if (this.isConnected()) return Promise.resolve({ type: "auth.ok", already: true });
+    if (this._connectPromise) return this._connectPromise;
+    this._connectPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let ws;
+      try {
+        ws = new WebSocket(this.url);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("连接中转超时"));
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+      }, AUTH_TIMEOUT_MS);
+      timer.unref?.();
+
+      ws.addEventListener("open", () => {
+        try {
+          ws.send(JSON.stringify({ type: "auth", role: this.role, token: this.token, name: this.name }));
+        } catch (err) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        }
+      });
+
+      ws.addEventListener("message", (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+        } catch {
+          return;
+        }
+        if (!this.authed) {
+          if (msg.type === "auth.ok") {
+            this.authed = true;
+            this._attempts = 0;
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              resolve(msg);
+            }
+            this.logger("[relay] 已连接并鉴权");
+            this.emit("connected", msg);
+            return;
+          }
+          if (msg.type === "auth.error") {
+            this._fatal = true;
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              reject(new Error(msg.message || "中转鉴权失败"));
+            }
+            try {
+              ws.close();
+            } catch {
+              /* ignore */
+            }
+            return;
+          }
+        }
+        this._onMessage(msg);
+      });
+
+      ws.addEventListener("close", (ev) => {
+        clearTimeout(timer);
+        const wasAuthed = this.authed;
+        this.authed = false;
+        if (this.ws === ws) this.ws = null;
+        if (!settled) {
+          settled = true;
+          reject(new Error(`连接被关闭（code=${ev.code}）`));
+        }
+        for (const [, p] of this._pending) {
+          clearTimeout(p.timer);
+          p.reject(new Error("与中转的连接已断开"));
+        }
+        this._pending.clear();
+        if (wasAuthed) {
+          this.logger(`[relay] 连接断开 code=${ev.code}`);
+          this.emit("disconnected", { code: ev.code });
+        }
+        if (this.autoReconnect && !this._closed && !this._fatal) this._scheduleReconnect();
+      });
+
+      ws.addEventListener("error", () => {
+        /* close 事件随后触发并负责重连 */
+      });
+    }).finally(() => {
+      this._connectPromise = null;
+    });
+    return this._connectPromise;
+  }
+
+  _scheduleReconnect() {
+    if (this._closed || this._fatal || this._reconnectTimer) return;
+    const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(this._attempts, 5));
+    this._attempts += 1;
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      this.connect().catch((err) => {
+        this.logger(`[relay] 重连失败: ${err?.message || err}`);
+      });
+    }, delay);
+    this._reconnectTimer.unref?.();
+  }
+
+  send(obj) {
+    if (!this.ws || !this.authed || this.ws.readyState !== 1) return false;
+    try {
+      this.ws.send(JSON.stringify(obj));
+      return true;
+    } catch (err) {
+      this.logger(`[relay] 发送失败: ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  _onMessage(msg) {
+    switch (msg.type) {
+      case "res": {
+        const p = this._pending.get(msg.id);
+        if (!p) return;
+        this._pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.ok) {
+          p.resolve(msg.result);
+        } else {
+          const err = new Error(msg.error?.message || "请求失败");
+          err.code = msg.error?.code || "REMOTE_ERROR";
+          p.reject(err);
+        }
+        return;
+      }
+      case "req": {
+        if (!this._requestHandler) {
+          this.send({ type: "res", id: msg.id, ok: false, error: { code: "NO_HANDLER", message: "无请求处理方" } });
+          return;
+        }
+        Promise.resolve()
+          .then(() => this._requestHandler(msg.method, msg.params || {}))
+          .then(
+            (result) => this.send({ type: "res", id: msg.id, ok: true, result: result ?? null }),
+            (err) =>
+              this.send({
+                type: "res",
+                id: msg.id,
+                ok: false,
+                error: { code: err?.code || "INTERNAL", message: String(err?.message || err).slice(0, 300) },
+              }),
+          );
+        return;
+      }
+      case "evt":
+        this.emit("event", msg.event, msg.data);
+        return;
+      case "ctrl":
+        this.emit("ctrl", msg);
+        return;
+      case "presence":
+        this.emit("presence", msg);
+        return;
+      case "pong":
+        this.emit("pong", msg);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** 设备/控制角色发起请求（桥侧在同一条 WS 上回 res）。 */
+  request(method, params, timeoutMs = 30_000) {
+    if (!this.isConnected()) return Promise.reject(new Error("未连接到中转"));
+    const id = `c-${++this._seq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._pending.delete(id);
+        const err = new Error(`请求超时: ${method}`);
+        err.code = "TIMEOUT";
+        reject(err);
+      }, timeoutMs);
+      timer.unref?.();
+      this._pending.set(id, { resolve, reject, timer });
+      if (!this.send({ type: "req", id, method, params: params ?? {} })) {
+        clearTimeout(timer);
+        this._pending.delete(id);
+        reject(new Error("发送失败：连接未就绪"));
+      }
+    });
+  }
+
+  close() {
+    this._closed = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    try {
+      this.ws?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}

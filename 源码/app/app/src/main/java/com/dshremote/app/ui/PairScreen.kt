@@ -1,0 +1,144 @@
+package com.dshremote.app.ui
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.dshremote.app.LinkClient
+import com.dshremote.app.LinkException
+import com.dshremote.app.Prefs
+import kotlinx.coroutines.launch
+
+@Composable
+fun PairScreen(onPaired: () -> Unit) {
+    val ctx = LocalContext.current
+    var base by remember { mutableStateOf(Prefs.DEFAULT_HTTP_BASE) }
+    var code by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf("Android-" + Build.MODEL) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Spacer(Modifier.height(24.dp))
+        Text("掌中DSH", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "把手机和常开的电脑端配对：先在电脑上运行 `node cli.mjs pair` 获取 8 位配对码（5 分钟内有效）。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = base,
+            onValueChange = { base = it },
+            label = { Text("中转地址") },
+            placeholder = { Text("https://你的域名/api/dsh-relay/v1") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it.filter { c -> c.isDigit() }.take(8) },
+            label = { Text("8 位配对码") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = deviceName,
+            onValueChange = { deviceName = it.take(32) },
+            label = { Text("设备名") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Button(
+            onClick = {
+                if (base.isBlank()) {
+                    error = "请输入中转地址（自建 Relay 的 https:// 地址）"
+                    return@Button
+                }
+                if (code.length != 8) {
+                    error = "请输入 8 位配对码"
+                    return@Button
+                }
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        val res = LinkClient.pairWithCode(base, code, deviceName)
+                        val token = res.optString("deviceToken")
+                        if (token.isEmpty()) throw LinkException("BAD_RESPONSE", "配对响应缺少令牌")
+                        if (!Prefs.save(ctx, token, base, deviceName)) {
+                            throw LinkException("VAULT_FAILED", "系统密钥库不可用，无法安全保存令牌，请重试")
+                        }
+                        onPaired()
+                    } catch (e: Exception) {
+                        error = e.message ?: "配对失败"
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Text("连接并配对")
+            }
+        }
+        Text(
+            "连接方式：① 自建 Relay（推荐，见项目 relay/DEPLOY-DOCKER.md）；② Tailscale / ZeroTier 虚拟局域网直连 PC 上的 Relay；③ frp / cloudflared 内网穿透。详见项目文档《连接方式备选指南》。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "安全说明：配对走 HTTPS；设备令牌保存在系统密钥库加密的私有存储里；审批默认不放行，需在手机上逐次点选；系统通知不回显消息正文。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

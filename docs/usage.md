@@ -1,0 +1,60 @@
+# 使用说明
+
+把手机当「远程控制端」操作长期在线电脑上的 DeepSeek Harness（DSH）：查看同一条历史会话并续聊、中途审批工具调用、回答模型提问、拍照/相册上传、接收主动通知。
+
+## 组成
+
+| 部件 | 说明 |
+|---|---|
+| Android App（`源码/app`） | 显示名「掌中DSH」，包名 `com.dshremote.app` 0.3.0，minSdk 26 / targetSdk 35，仅安卓；不内置任何服务器地址 |
+| PC 桥（`源码/bridge`） | Node.js 20+（在 24 验证），`node cli.mjs serve`；托管 `dsh --profile sdk` 无头运行时，读写 `~/.dsh` 会话与投影缓存 |
+| Relay（`源码/relay`） | 单文件零依赖 Python asyncio；默认监听 `127.0.0.1:8100`，由 Nginx/Caddy 以 443 暴露 `/api/dsh-relay/v1` |
+| 地址 | 配对地址 `https://<relay-domain>/api/dsh-relay/v1`；健康检查 `GET .../health` 只返回 `{"ok": true}` |
+
+## 安全底线
+
+- **逐次审批**：审批卡默认为「允许一次 / 拒绝」，超时（默认 120 秒）自动拒绝；提问超时（默认 180 秒）自动取消。
+- **高危单独确认**：高危操作在审批卡上有明显警告，不能使用「本会话同类允许」。
+- **会话级允许仅限只读**：只有只读类工具出现「本会话同类只读允许」；写文件、执行命令等仍需逐次确认。
+- **默认沿用桌面权限**：新建会话沿用 DSH 默认 `workspace-write` + `approvalState.policy=ask`；若桌面端手动切到 auto/完全访问，手机端会沿用桌面设置并不再弹审批。请保持桌面端为逐次询问模式。
+- **通知不回显正文**：通知栏只显示会话标题与事件类型，不显示模型回复内容；锁屏默认隐藏敏感内容。
+- **仅 HTTPS/WSS**：PC 桥只出站连接 Relay；App 禁用明文 HTTP。
+- **凭据**：`bridgeToken` 存电脑 `~/.dsh-mobile/config.json`（仅当前用户可读写）；`deviceToken` 只存 SHA-256 于 Relay，手机侧存 AndroidKeyStore（AES-GCM）；配对码 8 位、一次性、默认 300 秒过期。
+- **会话可见性与桌面一致**：手机列表只显示 `~/.dsh/storages/workspace.json` 中登记且未归档的会话；桥新建会话会自动登记到最前。
+
+## 日常使用
+
+1. 电脑登录 DSH 后，看门狗自动启动并守护桥（每 30 秒巡检，掉线自动拉起，单实例文件锁；日志 `~/.dsh-mobile/bridge.log`、`watchdog.log`）。手动启动：在 `源码/bridge` 执行 `node cli.mjs serve`。
+2. 生成配对码：在 `源码/bridge`（或安装目录）执行 `node cli.mjs pair --ttl 300`。
+3. 手机打开 App，填写 Relay 地址 `https://<relay-domain>/api/dsh-relay/v1`、8 位配对码和设备名。
+4. 列表页可搜索、切换工作区、新建会话；点进会话查看历史并续聊（文字、相册多选最多 4 张、拍照）。
+5. 运行中遇到审批卡/提问卡直接作答，审批或回答会写回同一条会话，桌面端可见。
+6. 离开 App 后由前台服务保持连接；回复完成、待审批、待回答、余额不足时推送通知，点击可回到对应会话。
+7. 电脑端长期开机不睡眠（Windows：`powercfg /change standby-timeout-ac 0` 与 `powercfg /change hibernate-timeout-ac 0`）。
+
+## 常用命令
+
+| 操作 | 命令 |
+|---|---|
+| 配对 | 在 `源码/bridge` 执行 `node cli.mjs pair --ttl 300` |
+| 吊销手机（丢失/换机） | `node cli.mjs unpair`，Relay 会清空设备令牌并断开旧连接 |
+| 查看桥日志 | `Get-Content $env:USERPROFILE\.dsh-mobile\bridge.log -Tail 30` |
+| 重启桥 | 结束桥进程即可，看门狗会在 30 秒内自动拉起 |
+| 查看 Relay 健康 | `curl https://<relay-domain>/api/dsh-relay/v1/health` |
+| 查看桥/设备状态 | 带 `Authorization: Bearer <bridgeToken>` 请求 `/api/dsh-relay/v1/status` |
+| 运行桥测试 | `node --test 源码/bridge/test/orchestrator.test.mjs 源码/bridge/test/store-registry.test.mjs 源码/bridge/test/features.test.mjs 源码/bridge/test/security.test.mjs` |
+
+## 常见问题
+
+- **手机列表某个会话没了**：桌面端已删除（从 `workspace.json` 移除），手机按同一口径隐藏；磁盘上未登记的会话目录两端都不显示。
+- **手机新建会话电脑端看不到**：桥创建后会写入 `workspace.json`；若桌面端内存缓存覆盖了登记，重启桌面端或刷新后检查 `sessionIds`。
+- **新会话被展开成工作流**：桌面工作区 `AGENTS` 指令自动生效，属模型行为，非桥缺陷。
+- **审批卡不出现**：检查桌面端该会话的权限模式；若已切到 auto/完全访问就不会询问。
+- **App 重装/换机**：电脑重新 `node cli.mjs pair --ttl 300` 配对；旧设备令牌可用 `unpair` 作废。
+- **关闭 DSH 桌面端窗口后手机仍显示在线**：状态条中的「电脑桥在线」指 PC 桥进程在线。桥由看门狗常驻并托管独立的 `dsh --profile sdk` 无头运行时，关闭桌面端不会停止手机遥控（预期设计）。
+
+## 已知限制（0.3.0）
+
+- 仅支持单设备同时在线；文件类上传（非图片）暂不支持；最多 4 张图片。
+- 扫码配对、局域网直连、P2P 打洞、FCM/厂商推送、端到端加密尚未实现。
+- 高危命令识别仍为规则启发式，手机端权限切换面板与多分辨率系统化适配仍在路线图中，见 [roadmap.md](roadmap.md)。

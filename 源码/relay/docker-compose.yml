@@ -1,0 +1,42 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    environment:
+      - DSH_RELAY_BRIDGE_TOKEN=${DSH_RELAY_BRIDGE_TOKEN:?set DSH_RELAY_BRIDGE_TOKEN in .env}
+      - DSH_RELAY_ALLOWED_ORIGINS=${DSH_RELAY_ALLOWED_ORIGINS:-}
+      - DSH_RELAY_TRUSTED_PROXIES=${DSH_RELAY_TRUSTED_PROXIES:-172.16.0.0/12}
+    volumes:
+      - relay-data:/var/lib/dsh-relay
+    command: ["python3", "/opt/dsh-relay/relay.py", "--host", "0.0.0.0", "--port", "8100", "--data-dir", "/var/lib/dsh-relay"]
+    expose:
+      - "8100"
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 64
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - relay
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    mem_limit: 128m
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:

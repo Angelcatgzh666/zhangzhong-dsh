@@ -1,0 +1,19 @@
+# Build outputs and local environment
+/安装包/
+/源码/app/.gradle/
+/源码/app/build/
+/源码/app/app/build/
+/源码/app/local.properties
+/源码/app/gradle-wrapper.jar
+/源码/bridge/node_modules/
+*.log
+
+# Internal work-in-progress docs / privacy-bearing screenshots
+/文档/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml

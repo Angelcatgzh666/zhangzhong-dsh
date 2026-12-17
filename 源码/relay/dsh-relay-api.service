@@ -1,0 +1,40 @@
+[Unit]
+Description=DSH mobile remote relay (dsh-relay, WebSocket relay on 127.0.0.1:8100)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relay
+Group=relay
+WorkingDirectory=/opt/dsh-relay
+EnvironmentFile=/var/lib/dsh-relay/relay.env
+ExecStart=/usr/bin/python3 /opt/dsh-relay/relay.py --host 127.0.0.1 --port 8100 --data-dir /var/lib/dsh-relay
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/dsh-relay
+MemoryMax=256M
+MemoryHigh=192M
+CPUQuota=50%
+TasksMax=64
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

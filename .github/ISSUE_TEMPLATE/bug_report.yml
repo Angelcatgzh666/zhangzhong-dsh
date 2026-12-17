@@ -1,0 +1,47 @@
+name: Bug 报告
+description: 报告可复现的问题（安全漏洞请走私密渠道，不要发公开 Issue）
+labels: [bug]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: 受影响组件
+      options:
+        - Android App
+        - PC Bridge
+        - Relay
+        - 文档 / 部署脚本
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      placeholder: 例如 0.3.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请脱敏，不要包含真实域名、IP、token、用户名或会话隐私内容。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为与日志
+      description: 请先去掉 token、域名、IP、本地路径等隐私信息。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      placeholder: 例如 Android 14 / Windows 11 / Node 24 / Python 3.12

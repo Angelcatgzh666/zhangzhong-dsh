@@ -1,0 +1,12 @@
+{$RELAY_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy /api/dsh-relay/v1/* relay:8100 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval -1
+	}
+	handle {
+		respond "zhongdsh relay" 404
+	}
+}
