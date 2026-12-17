@@ -6,6 +6,12 @@
 >
 > 本项目不商业化、不内置任何服务器地址，完全自托管，MIT 开源。
 
+## 下载安装
+
+- 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 下载 `dsh-remote-0.3.0-debug.apk`（当前为 debug 签名测试构建，Android 8.0+；首次安装需允许“安装未知应用”）。
+- 校验：`SHA-256 = 234109BADB0C145BF98BEA5A2842F12B666815DB4F279F87D238F82F23B9D165`
+- 源码构建：见下方“构建 Android App”；仓库不把 APK 提交进 Git 历史，发行包通过 Releases 分发。
+
 ## 功能
 
 - **同一条历史会话**：列表与桌面端工作区一致，点进会话看到完整历史并继续对话；手机端新建的会话也会出现在桌面端。
@@ -89,7 +95,7 @@ cd 源码\app
 # 产物：app\build\outputs\apk\debug\app-debug.apk
 ```
 
-需要 JDK 17 与 Android SDK 35。仓库不提交构建产物（APK），请自行构建；如需分发，请使用自己的签名密钥。
+需要 JDK 17 与 Android SDK 35。仓库不把构建产物提交进 Git 历史，预构建 APK 通过 GitHub Releases 发布；如需正式分发，请使用自己的签名密钥。
 
 ### 5. 开始使用
 
