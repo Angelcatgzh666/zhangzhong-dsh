@@ -71,6 +71,12 @@ jobs:
           $inst = "$env:RUNNER_TEMP\pc-installed"
           $cfgDir = "$env:RUNNER_TEMP\pc-config"
           & "$stage\install\install-windows.ps1" -RelayUrl "https://relay.example.invalid/api/dsh-relay/v1" -BridgeToken "test-token-1234567890abcdef" -InstallDir $inst -ConfigDir $cfgDir -SkipDshCheck -NoStartup -NoStart -NoBrowser -NoShortcut
+          Set-Content -LiteralPath "$inst\src\config.mjs" -Value "// stale-install-marker" -Encoding UTF8
+          New-Item -ItemType Directory -Force -Path "$inst\src\src" | Out-Null
+          & "$stage\install\install-windows.ps1" -RelayUrl "https://relay.example.invalid/api/dsh-relay/v1" -BridgeToken "test-token-1234567890abcdef" -InstallDir $inst -ConfigDir $cfgDir -SkipDshCheck -NoStartup -NoStart -NoBrowser -NoShortcut
+          if ((Get-Content -LiteralPath "$inst\src\config.mjs" -Raw) -match 'stale-install-marker') { throw "upgrade did not replace root src file" }
+          if (-not ((Get-Content -LiteralPath "$inst\src\config.mjs" -Raw) -match 'channelId')) { throw "upgraded config.mjs lacks channelId" }
+          if (Test-Path "$inst\src\src") { throw "upgrade left nested src/src" }
           if (!(Test-Path "$inst\watchdog.vbs")) { throw "watchdog.vbs missing" }
           if (!((Get-Content "$inst\watchdog.vbs" -Raw) -match 'runtime\\node\.exe')) { throw "watchdog not using bundled runtime" }
           $cfg = Get-Content "$cfgDir\config.json" -Raw | ConvertFrom-Json

@@ -2,6 +2,17 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.6.1] - 2026-12-19
+
+### Fixed
+
+- Windows 安装器升级覆盖旧安装时的目录嵌套问题：此前对已存在的 `src` 目录执行 `Copy-Item -Recurse` 会把新版文件复制到 `src\src`，导致根目录 `src` 仍是旧版代码（表现为升级后仍不携带 `channelId`、手机看到“旧版默认”）。现改为逐文件递归合并覆盖，并自动清理旧版误生成的嵌套目录。
+- CI 与发布流程新增“覆盖升级”冒烟断言：在已有安装上二次安装后校验根目录 `src\config.mjs` 已更新含 `channelId`，且不存在 `src\src`。
+
+### Changed
+
+- 仅客户端包版本升至 `0.6.1`：App `versionCode 11` / `versionName 0.6.1`、PC bridge `0.6.1`；Relay 保持 `0.6.0`（多通道协议无变化）。
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

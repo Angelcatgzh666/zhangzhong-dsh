@@ -28,6 +28,19 @@ $ErrorActionPreference = "Stop"
 
 function Fail($msg) { Write-Host "[zhongdsh] ERROR: $msg" -ForegroundColor Red; exit 1 }
 
+function Copy-TreeMerge {
+  param([string]$From, [string]$To)
+  New-Item -ItemType Directory -Force -Path $To | Out-Null
+  Get-ChildItem -LiteralPath $From -Force | ForEach-Object {
+    $childTo = Join-Path $To $_.Name
+    if ($_.PSIsContainer) {
+      Copy-TreeMerge -From $_.FullName -To $childTo
+    } else {
+      Copy-Item -LiteralPath $_.FullName -Destination $childTo -Force
+    }
+  }
+}
+
 if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "zhongdsh-bridge" }
 if (-not $ConfigDir) {
   if ($env:DSH_MOBILE_HOME) { $ConfigDir = $env:DSH_MOBILE_HOME }
@@ -90,8 +103,18 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $srcFull = [System.IO.Path]::GetFullPath($src).TrimEnd('\')
 $dstFull = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 if ($srcFull -ne $dstFull) {
-  Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -notin @("test", ".git", ".gitignore", "dev-client.mjs") } | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Recurse -Force
+  $skipNames = @("test", ".git", ".gitignore", "dev-client.mjs")
+  Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -notin $skipNames } | ForEach-Object {
+    if ($_.PSIsContainer) {
+      Copy-TreeMerge -From $_.FullName -To (Join-Path $InstallDir $_.Name)
+    } else {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+    }
+  }
+  # Clean stale nested folders left by older installer versions (src\src, install\install, runtime\runtime)
+  foreach ($nested in @("src\src", "install\install", "runtime\runtime")) {
+    $stale = Join-Path $InstallDir $nested
+    if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Recurse -Force -ErrorAction SilentlyContinue }
   }
 }
 
