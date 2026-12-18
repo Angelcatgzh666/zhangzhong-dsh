@@ -126,8 +126,10 @@ Set-Content -LiteralPath $watchdogVbs -Value $watchdogVbsText -Encoding ASCII
 
 $pairUiVbsText = @'
 Set sh = CreateObject("WScript.Shell")
+sh.Run Chr(34) & "__NODE__" & Chr(34) & " " & Chr(34) & "__WATCHDOG__" & Chr(34), 0, False
+WScript.Sleep 300
 sh.Run Chr(34) & "__NODE__" & Chr(34) & " " & Chr(34) & "__SCRIPT__" & Chr(34) & " pair-ui", 0, False
-'@.Replace("__NODE__", $installedNode).Replace("__SCRIPT__", $cliMjs)
+'@.Replace("__NODE__", $installedNode).Replace("__WATCHDOG__", $watchdogMjs).Replace("__SCRIPT__", $cliMjs)
 Set-Content -LiteralPath $pairUiVbs -Value $pairUiVbsText -Encoding ASCII
 
 # Desktop shortcut for one-click pairing helper (works without opening a console).
@@ -136,12 +138,14 @@ if (-not $NoShortcut) {
     $desktop = [Environment]::GetFolderPath("Desktop")
     $shell = New-Object -ComObject WScript.Shell
     $lnkPath = Join-Path $desktop "ZhongDsh Pair Helper.lnk"
+    $legacyBridgeLnk = Join-Path $desktop "启动掌中DSH桥.lnk"
+    if (Test-Path -LiteralPath $legacyBridgeLnk) { Remove-Item -LiteralPath $legacyBridgeLnk -Force -ErrorAction SilentlyContinue }
     $lnk = $shell.CreateShortcut($lnkPath)
     $lnk.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"
     $lnk.Arguments = '"' + $pairUiVbs + '"'
     $lnk.WorkingDirectory = $InstallDir
     $lnk.IconLocation = "$installedNode,0"
-    $lnk.Description = "ZhongDsh pairing helper (local only)"
+    $lnk.Description = "ZhongDsh 配对助手（同时启动本机桥，让这台电脑接管手机连接）"
     $lnk.Save()
   } catch {
     Write-Host "[zhongdsh] WARNING: could not create desktop shortcut: $($_.Exception.Message)" -ForegroundColor Yellow

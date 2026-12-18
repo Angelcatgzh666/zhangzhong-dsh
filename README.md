@@ -86,7 +86,7 @@ curl https://<你的域名>/api/dsh-relay/v1/health
 2. 安装器确认 DeepSeek Harness 目录后，填入你的自建 Relay 地址和 `bridgeToken`；无需管理员权限、无需预装 Node.js。
 3. 安装完成后自动打开「掌中DSH 上手指引」本地页面：检查环境 → 生成 8 位配对码与二维码。
 4. 打开手机 App 配对页，点「扫描电脑上的二维码」拍摄电脑屏幕上的二维码，自动填入 Relay 地址与配对码并连接；也可以手动填写。
-5. 之后可随时双击桌面 “ZhongDsh Pair Helper” 重新打开配对助手。
+5. 之后可随时双击桌面 “ZhongDsh Pair Helper”：会同时启动本机桥并打开配对助手；在哪台电脑双击，哪台电脑就接管手机连接，不需要额外的启动桥快捷方式。
 
 **从源码安装（开发/自定义环境）**
 
@@ -135,9 +135,9 @@ $env:DSH_RELEASE_KEY_PASSWORD = "<key 密码>"
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.ps1 `
-  -Version "0.5.3" `
+  -Version "0.5.4" `
   -NodeExe "C:\path\to\node.exe"
-# 产物：安装包\zhangzhong-dsh-pc-0.5.3-win-x64.zip 与 .sha256
+# 产物：安装包\zhangzhong-dsh-pc-0.5.4-win-x64.zip 与 .sha256
 ```
 
 发布包内包含桥代码、`runtime\node.exe`、安装器、看门狗、配对助手、离线引导页与 MIT 二维码生成库；目标机器只需 Windows 10/11 x64 + 已安装登录的 DeepSeek Harness + 可达的自建 Relay。
@@ -183,7 +183,7 @@ python 源码\relay\audit_relay.py
 - [使用说明](docs/usage.md)
 - [连接方式备选指南](docs/connections.md)
 - [安全与性能审计（v0.3.0）](docs/security-audit.md)
-- [CHANGELOG.md](CHANGELOG.md)（当前 v0.5.3）
+- [CHANGELOG.md](CHANGELOG.md)（当前 v0.5.4）
 - [路线图与已知限制](docs/roadmap.md)
 
 ## 安全与已知限制
