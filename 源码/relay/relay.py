@@ -28,7 +28,7 @@ import sys
 import time
 import urllib.parse
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 API_PREFIX = "/api/dsh-relay/v1"
 WS_PATH = API_PREFIX + "/ws"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

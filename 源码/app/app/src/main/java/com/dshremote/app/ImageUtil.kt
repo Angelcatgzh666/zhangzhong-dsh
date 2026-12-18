@@ -18,7 +18,7 @@ object ImageUtil {
     private const val MAX_BYTES = 1_500_000
 
     /** 读取 uri 全部字节：优先 openInputStream；部分 ColorOS/厂商相册只在 AssetFileDescriptor 上给流，做回退。 */
-    private fun readBytes(ctx: Context, uri: Uri): ByteArray {
+    internal fun readBytes(ctx: Context, uri: Uri): ByteArray {
         val resolver = ctx.contentResolver
         var lastErr: Exception? = null
         try {

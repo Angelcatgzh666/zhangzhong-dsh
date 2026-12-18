@@ -196,7 +196,7 @@ def main():
         # 2. status auth
         st1, b1 = http_req(port, "GET", API + "/status")
         st2, b2 = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
-        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.5.0",
+        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.5.1",
                f"noauth={st1} auth={st2} version={b2.get('version')}")
 
         # 3. WS Origin rejection

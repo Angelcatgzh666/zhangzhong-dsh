@@ -1,8 +1,12 @@
 package com.dshremote.app.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
+import com.dshremote.app.ImageUtil
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -10,10 +14,13 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import java.io.ByteArrayInputStream
 
-/** 解析 PC 配对助手生成的 dshremote://pair?relay=...&code=... 二维码，并本地解码拍照图片。 */
+/** 解析 PC 配对助手生成的 dshremote://pair?relay=...&code=... 二维码，并本地解码拍照或相册图片。 */
 object PairQr {
     data class PairConfig(val relay: String, val code: String)
+
+    private val MAX_SIDE_STEPS = intArrayOf(1600, 2560)
 
     fun parse(raw: String?): PairConfig? {
         val text = raw?.trim().orEmpty()
@@ -33,21 +40,49 @@ object PairQr {
         return PairConfig(relay, code)
     }
 
-    /** 从相机拍下的二维码照片中本地识别文本；不解码图片中的其他内容，不上传。 */
+    /** 从相机照片或相册图片中本地识别二维码文本；不解码图片中的其他内容，不上传。 */
     fun decodeImage(ctx: Context, uri: Uri): String? {
+        val bytes = try {
+            ImageUtil.readBytes(ctx, uri)
+        } catch (e: Exception) {
+            return null
+        } catch (e: OutOfMemoryError) {
+            return null
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
         val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxDim / sample > 1600) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val degrees = readRotationDegrees { ByteArrayInputStream(bytes) }
+        val targets = if (maxDim <= MAX_SIDE_STEPS.first()) listOf(maxDim) else MAX_SIDE_STEPS.toList()
+        for (target in targets) {
+            var sample = 1
+            while (maxDim / sample > target) sample *= 2
+            val bmp = try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
+            } ?: continue
+            val oriented = rotateIfNeeded(bmp, degrees)
+            try {
+                val text = decodeBitmap(oriented)
+                if (!text.isNullOrBlank()) return text
+            } finally {
+                if (!oriented.isRecycled) oriented.recycle()
+            }
+        }
+        return null
+    }
+
+    private fun decodeBitmap(bmp: Bitmap): String? {
         val w = bmp.width
         val h = bmp.height
+        if (w <= 0 || h <= 0) return null
         val pixels = IntArray(w * h)
         bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-        bmp.recycle()
         val source = RGBLuminanceSource(w, h, pixels)
         val hints = mapOf(
             DecodeHintType.TRY_HARDER to true,
@@ -68,5 +103,35 @@ object PairQr {
             }
         }
         return null
+    }
+
+    private fun readRotationDegrees(stream: () -> java.io.InputStream): Int {
+        val orientation = try {
+            stream().use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        } catch (e: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        return when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    }
+
+    private fun rotateIfNeeded(bmp: Bitmap, degrees: Int): Bitmap {
+        if (degrees == 0) return bmp
+        return try {
+            val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            if (rotated !== bmp) bmp.recycle()
+            rotated
+        } catch (e: Exception) {
+            bmp
+        } catch (e: OutOfMemoryError) {
+            bmp
+        }
     }
 }

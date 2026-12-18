@@ -6,7 +6,7 @@
 
 | 部件 | 说明 |
 |---|---|
-| Android App（`源码/app`） | 显示名「掌中DSH」，包名 `com.dshremote.app` 0.5.0（versionCode 7），minSdk 26 / targetSdk 35，仅安卓；不内置任何服务器地址；支持拍摄电脑屏幕二维码自动填入配对信息 |
+| Android App（`源码/app`） | 显示名「掌中DSH」，包名 `com.dshremote.app` 0.5.1（versionCode 8），minSdk 26 / targetSdk 35，仅安卓；不内置任何服务器地址；支持拍摄电脑屏幕二维码或从相册选择二维码图片自动填入配对信息 |
 | PC 桥（`源码/bridge`） | 推荐使用 PC 免依赖发布包（内置便携 Node 运行时，无系统运行库依赖）；源码运行需 Node.js 20+（在 24 验证），`node cli.mjs serve`；托管 `dsh --profile sdk` 无头运行时，读写 `~/.dsh` 会话与投影缓存 |
 | PC 配对助手 | `cli.mjs pair-ui` 或桌面 “ZhongDsh Pair Helper”：仅监听 `127.0.0.1` 随机端口、带随机访问令牌的离线引导页，负责环境自检、生成 8 位配对码与二维码 |
 | Relay（`源码/relay`） | 单文件零依赖 Python asyncio；默认监听 `127.0.0.1:8100`，由 Nginx/Caddy 以 443 暴露 `/api/dsh-relay/v1` |

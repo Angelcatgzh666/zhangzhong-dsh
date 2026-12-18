@@ -2,11 +2,16 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.5.1] - 2026-12-18
+
+### Added
+
+- Android 配对页新增“从相册选择二维码”按钮：可通过系统相册/文件选择器导入二维码照片或电脑配对页截图，本地使用 ZXing 识别并自动填入中转地址与 8 位配对码；无需新增存储或相册权限。二维码解码同时兼容 ColorOS 等厂商相册 URI、EXIF 旋转和多档分辨率重试。
 
 ### Fixed
 
 - Windows 安装器改用无 BOM 的 UTF-8 写入 `config.json`。此前在 Windows PowerShell 5.1 下 `Set-Content -Encoding UTF8` 会带 BOM，Node 端 `JSON.parse` 读取失败后表现为 `relayUrl` 为空、`doctor` 的配置检查不通过、桥日志不显示中转地址。
+- App `versionCode 8` / `versionName 0.5.1`；bridge 与 relay 版本升至 `0.5.1`。
 
 ## [0.5.0] - 2026-12-18
 
