@@ -344,7 +344,7 @@ object LinkClient {
 
     /** 用 6 位配对码换取 deviceToken（HTTPS POST /pair）。 */
     suspend fun pairWithCode(httpBase: String, code: String, deviceName: String, devicePublicKey: String? = null): JSONObject = withContext(Dispatchers.IO) {
-        val base = httpBase.trim().trimEnd('/')
+        val base = Prefs.normalizeHttpBase(httpBase)
         val url = "$base/pair"
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

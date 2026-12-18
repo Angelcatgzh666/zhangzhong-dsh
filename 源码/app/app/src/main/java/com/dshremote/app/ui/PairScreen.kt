@@ -72,7 +72,7 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
                         "未识别到掌中DSH配对二维码，请对准电脑配对页面上的二维码重拍"
                     }
                 } else {
-                    base = decoded.relay
+                    base = Prefs.normalizeHttpBase(decoded.relay)
                     code = decoded.code
                     error = null
                 }
@@ -177,7 +177,9 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
         }
         Button(
             onClick = {
-                if (base.isBlank()) {
+                val httpBase = Prefs.normalizeHttpBase(base)
+                base = httpBase
+                if (httpBase.isBlank()) {
                     error = "请输入中转地址（自建 Relay 的 https:// 地址）"
                     return@Button
                 }
@@ -191,12 +193,12 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
                     try {
                         val identity = Prefs.ensureE2eIdentity(ctx)
                             ?: throw LinkException("E2E_KEY_FAILED", "系统密钥库不可用，无法生成端到端加密身份")
-                        val res = LinkClient.pairWithCode(base, code, deviceName, identity.second)
+                        val res = LinkClient.pairWithCode(httpBase, code, deviceName, identity.second)
                         val token = res.optString("deviceToken")
                         if (token.isEmpty()) throw LinkException("BAD_RESPONSE", "配对响应缺少令牌")
                         val bridgePub = res.optString("bridgePublicKey", "").takeIf { com.dshremote.app.E2e.isValidPublicKey(it) }
                         val pcName = res.optString("bridgeName", "").ifBlank { "电脑" }
-                        if (Prefs.saveNewProfile(ctx, pcName, token, base, deviceName, bridgePub) == null) {
+                        if (Prefs.saveNewProfile(ctx, pcName, token, httpBase, deviceName, bridgePub) == null) {
                             throw LinkException("VAULT_FAILED", "系统密钥库不可用，无法安全保存令牌，请重试")
                         }
                         onPaired()

@@ -1,6 +1,6 @@
 # 路线图与已知限制
 
-当前版本：v0.5.1（App versionCode 8 / bridge / relay 0.5.1）。
+当前版本：v0.5.2（App versionCode 9 / bridge / relay 0.5.2）。
 
 ## 已完成（v0.1–v0.5）
 

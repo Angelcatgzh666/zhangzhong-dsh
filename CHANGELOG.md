@@ -2,6 +2,13 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.5.2] - 2026-12-18
+
+### Fixed
+
+- 修复二维码配对 HTTP 404：PC 配对助手二维码里放的是完整 WebSocket 地址（`wss://<域名>/api/dsh-relay/v1/ws`），手机端直接把它拼成 `/pair` 请求，实际请求成了 `/api/dsh-relay/v1/ws/pair`。Android 端新增 `Prefs.normalizeHttpBase`，统一把 `wss://`/`ws://` 转为 `https://`/`http://` 并去掉末尾 `/ws`，在扫码填入、手动输入、配对请求、保存档案和读取旧档案时全部归一；PC 配对助手新增 `pairBase` 字段并在二维码里编码 HTTP 基础地址，防止新版本继续生成旧格式二维码。
+- App `versionCode 9` / `versionName 0.5.2`；bridge 与 relay 版本升至 `0.5.2`。
+
 ## [0.5.1] - 2026-12-18
 
 ### Added

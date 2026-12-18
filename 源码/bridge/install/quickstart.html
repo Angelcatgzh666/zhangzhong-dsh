@@ -212,7 +212,7 @@
       $("pair-panel").style.display = "block";
       $("code").textContent = r.code;
       $("relay").textContent = r.relayUrl;
-      renderQr(r.relayUrl, r.code);
+      renderQr(r.pairBase || r.relayUrl, r.code);
       renderCountdown();
       $("pair-state").textContent = "等待手机输入配对码…";
       $("btn-pair").disabled = false;

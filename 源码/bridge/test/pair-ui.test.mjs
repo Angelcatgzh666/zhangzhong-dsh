@@ -19,7 +19,7 @@ process.env.DSH_INSTALL_DIR = FAKE_DSH;
 fs.writeFileSync(
   path.join(MOBILE_HOME, "config.json"),
   JSON.stringify({
-    relayUrl: "https://relay.example.invalid/api/dsh-relay/v1",
+    relayUrl: "wss://relay.example.invalid/api/dsh-relay/v1/ws",
     bridgeToken: "test-token-1234567890abcdef",
     dshInstallDir: FAKE_DSH,
   }),
@@ -74,6 +74,7 @@ test("pair-ui: 本机页面、状态检查与配对码接口", async () => {
     assert.equal(created.ok, true);
     assert.equal(created.code, "12345678");
     assert.equal(created.relayUrl, cfg.relayUrl);
+    assert.equal(created.pairBase, "https://relay.example.invalid/api/dsh-relay/v1");
 
     const active = await (await fetch(`http://127.0.0.1:${srv.port}/api/pair/status`, { headers })).json();
     assert.equal(active.active, true);

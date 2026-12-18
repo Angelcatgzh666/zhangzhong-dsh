@@ -22,6 +22,14 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
+function toHttpBase(raw) {
+  let t = String(raw || "").trim().replace(/\/+$/, "");
+  if (/^wss:\/\//i.test(t)) t = "https://" + t.slice(6);
+  else if (/^ws:\/\//i.test(t)) t = "http://" + t.slice(5);
+  if (/\/ws$/i.test(t)) t = t.slice(0, -3).replace(/\/+$/, "");
+  return t;
+}
+
 function tokenMatches(provided, expected) {
   const a = Buffer.from(String(provided || ""));
   const b = Buffer.from(String(expected || ""));
@@ -194,6 +202,7 @@ export async function startPairUiServer(opts = {}) {
             code: pairInfo.code,
             expiresAt: pairInfo.expiresAt,
             relayUrl: cfg.relayUrl,
+            pairBase: toHttpBase(cfg.relayUrl),
           });
         } catch (err) {
           pairError = String(err?.message || err);

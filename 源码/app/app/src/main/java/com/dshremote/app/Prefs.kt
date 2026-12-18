@@ -94,8 +94,20 @@ object Prefs {
     private fun sp(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
+    /** 把用户/二维码传入的 Relay 地址归一成 HTTP 基础地址：wss→https、ws→http，并去掉末尾 /ws。 */
+    fun normalizeHttpBase(raw: String): String {
+        var t = raw.trim().trimEnd('/')
+        t = when {
+            t.startsWith("wss://", ignoreCase = true) -> "https://" + t.substring(6)
+            t.startsWith("ws://", ignoreCase = true) -> "http://" + t.substring(5)
+            else -> t
+        }
+        if (t.endsWith("/ws")) t = t.dropLast(3).trimEnd('/')
+        return t
+    }
+
     fun deriveWsUrl(httpBase: String): String {
-        val t = httpBase.trim().trimEnd('/')
+        val t = normalizeHttpBase(httpBase)
         val ws = when {
             t.startsWith("https://") -> "wss://" + t.removePrefix("https://")
             t.startsWith("http://") -> "ws://" + t.removePrefix("http://")
@@ -118,7 +130,7 @@ object Prefs {
             }
             p.edit().putString("token_enc", upgraded).apply()
         }
-        val httpBase = p.getString("http_base", DEFAULT_HTTP_BASE) ?: DEFAULT_HTTP_BASE
+        val httpBase = normalizeHttpBase(p.getString("http_base", DEFAULT_HTTP_BASE) ?: DEFAULT_HTTP_BASE)
         val wsUrl = p.getString("ws_url", null) ?: deriveWsUrl(httpBase)
         val deviceName = p.getString("device_name", "安卓手机") ?: "安卓手机"
         val e2ePriv = p.getString("e2e_priv_enc", null)?.let { TokenVault.decrypt(it) }
@@ -147,7 +159,7 @@ object Prefs {
                 JSONObject()
                     .put("id", id)
                     .put("name", name)
-                    .put("httpBase", p.getString("http_base", DEFAULT_HTTP_BASE) ?: DEFAULT_HTTP_BASE)
+                    .put("httpBase", normalizeHttpBase(p.getString("http_base", DEFAULT_HTTP_BASE) ?: DEFAULT_HTTP_BASE))
                     .put("wsUrl", p.getString("ws_url", null) ?: "")
                     .put("deviceName", p.getString("device_name", "安卓手机") ?: "安卓手机")
                     .put("tokenEnc", enc)
@@ -158,7 +170,7 @@ object Prefs {
     }
 
     private fun applyActive(p: SharedPreferences, o: JSONObject) {
-        val base = o.optString("httpBase", "")
+        val base = normalizeHttpBase(o.optString("httpBase", ""))
         val ws = o.optString("wsUrl", "").ifBlank { deriveWsUrl(base) }
         val e = p.edit()
             .putString("token_enc", o.optString("tokenEnc", ""))
@@ -186,7 +198,7 @@ object Prefs {
                 ProfileSummary(
                     id = id,
                     name = o.optString("name", "").ifBlank { "电脑 ${i + 1}" },
-                    httpBase = o.optString("httpBase", ""),
+                    httpBase = normalizeHttpBase(o.optString("httpBase", "")),
                     active = id == activeId,
                 )
             )
@@ -206,7 +218,7 @@ object Prefs {
     ): String? {
         val p = sp(ctx)
         val enc = TokenVault.encrypt(token) ?: return null
-        val base = httpBase.trim().trimEnd('/')
+        val base = normalizeHttpBase(httpBase)
         val arr = readProfiles(p)
         val id = "pc-" + UUID.randomUUID().toString().take(8)
         val name = pcName.trim().ifBlank { "电脑 ${arr.length() + 1}" }.take(40)
