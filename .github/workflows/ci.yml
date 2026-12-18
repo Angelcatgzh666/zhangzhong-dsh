@@ -48,6 +48,40 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --console=plain
 
+  pc-package:
+    name: Windows PC package smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build PC release zip
+        shell: pwsh
+        run: |
+          $nodeExe = (Get-Command node).Source
+          $out = Join-Path $env:RUNNER_TEMP "pc-dist"
+          & ".\源码\bridge\install\build-pc-release.ps1" -Version "ci" -NodeExe $nodeExe -OutDir $out
+      - name: Install and doctor smoke in temp dirs
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem "$env:RUNNER_TEMP\pc-dist\*.zip" | Select-Object -First 1
+          $stage = "$env:RUNNER_TEMP\pc-stage"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $stage -Force
+          $inst = "$env:RUNNER_TEMP\pc-installed"
+          $cfgDir = "$env:RUNNER_TEMP\pc-config"
+          & "$stage\install\install-windows.ps1" -RelayUrl "https://relay.example.invalid/api/dsh-relay/v1" -BridgeToken "test-token-1234567890abcdef" -InstallDir $inst -ConfigDir $cfgDir -SkipDshCheck -NoStartup -NoStart -NoBrowser -NoShortcut
+          if (!(Test-Path "$inst\watchdog.vbs")) { throw "watchdog.vbs missing" }
+          if (!((Get-Content "$inst\watchdog.vbs" -Raw) -match 'runtime\\node\.exe')) { throw "watchdog not using bundled runtime" }
+          $cfg = Get-Content "$cfgDir\config.json" -Raw | ConvertFrom-Json
+          if ($cfg.relayUrl -ne "https://relay.example.invalid/api/dsh-relay/v1") { throw "config relayUrl mismatch" }
+          $raw = & "$inst\runtime\node.exe" "$inst\cli.mjs" doctor --json
+          $report = ($raw -join "`n") | ConvertFrom-Json
+          if (-not ($report.checks | Where-Object { $_.id -eq "runtime" }).ok) { throw "runtime check failed" }
+          if (-not ($report.checks | Where-Object { $_.id -eq "config" }).ok) { throw "config check failed" }
+          Write-Host "PC package smoke passed"
+          exit 0
+
   privacy:
     name: Privacy and secret scan
     runs-on: ubuntu-latest

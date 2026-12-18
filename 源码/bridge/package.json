@@ -9,7 +9,9 @@
   },
   "scripts": {
     "sessions": "node cli.mjs sessions",
+    "doctor": "node cli.mjs doctor",
+    "pair-ui": "node cli.mjs pair-ui",
     "test:store": "node cli.mjs sessions",
-    "test": "node --test --test-concurrency=1 test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs test/risk.test.mjs test/permission.test.mjs test/e2e.test.mjs"
+    "test": "node --test --test-concurrency=1 test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs test/risk.test.mjs test/permission.test.mjs test/e2e.test.mjs test/pair-ui.test.mjs"
   }
 }

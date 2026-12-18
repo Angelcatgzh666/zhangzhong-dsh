@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掌中DSH 上手指引</title>
+<style>
+  :root { color-scheme: light; --bg:#f6f8fc; --card:#fff; --text:#172033; --muted:#5c6b82; --line:#dfe6f0; --ok:#0f7b4f; --bad:#b42318; --brand:#2457d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
+  main { max-width: 920px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { margin: 0 0 6px; font-size: 28px; }
+  .sub { margin: 0 0 22px; color: var(--muted); }
+  .card { background: var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:16px; box-shadow:0 2px 10px rgba(20,40,80,.04); }
+  h2 { font-size:18px; margin:0 0 12px; }
+  .checks { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px; }
+  .check { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .check .name { font-weight:600; font-size:14px; margin-bottom:4px; }
+  .check .detail { color:var(--muted); font-size:12px; word-break: break-all; }
+  .pill { display:inline-block; font-size:12px; border-radius:999px; padding:1px 8px; margin-left:6px; }
+  .pill.ok { background:#e7f6ee; color:var(--ok); }
+  .pill.bad { background:#fdecea; color:var(--bad); }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  button { font: inherit; border:0; border-radius:9px; padding:10px 18px; background:var(--brand); color:#fff; cursor:pointer; font-weight:600; }
+  button.secondary { background:#eef3ff; color:#1e46ad; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  .pair-grid { display:grid; grid-template-columns: 1fr 240px; gap:20px; align-items:start; }
+  @media (max-width: 680px) { .pair-grid { grid-template-columns: 1fr; } }
+  .code { font-family: Consolas, "SFMono-Regular", monospace; font-size:44px; letter-spacing:8px; font-weight:700; padding:8px 0; }
+  .label { color:var(--muted); font-size:13px; margin-top:10px; }
+  .value { font-family: Consolas, "SFMono-Regular", monospace; word-break: break-all; background:#f3f6fb; border-radius:8px; padding:8px 10px; margin-top:4px; }
+  .qr { background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px; text-align:center; }
+  .qr svg { width: 200px; height: 200px; }
+  .success { background:#e7f6ee; color:var(--ok); border-radius:10px; padding:10px 12px; font-weight:600; margin-top:12px; }
+  .error { background:#fdecea; color:var(--bad); border-radius:10px; padding:10px 12px; margin-top:12px; }
+  ol { padding-left: 22px; margin: 6px 0 0; }
+  li { margin-bottom: 6px; }
+  .hint { color:var(--muted); font-size:13px; }
+  footer { color:var(--muted); font-size:12px; text-align:center; margin-top:18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>掌中DSH 上手指引</h1>
+  <p class="sub">本页面只在本机 <code>127.0.0.1</code> 临时运行，用于检查环境并生成配对码；关闭后不会上传任何配置。</p>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between;">
+      <h2>1. 电脑环境检查</h2>
+      <button class="secondary" id="btn-check">重新检查</button>
+    </div>
+    <div class="checks" id="checks">正在检查…</div>
+    <p class="hint" id="doctor-hint"></p>
+  </section>
+
+  <section class="card">
+    <h2>2. 生成配对码</h2>
+    <p class="hint">点击下面的按钮后会连接你配置的 Relay 并生成一次性 8 位配对码；电脑端不需要打开 DeepSeek Harness 窗口。</p>
+    <div class="row">
+      <button id="btn-pair">生成配对码</button>
+      <span class="hint" id="pair-state">尚未生成</span>
+    </div>
+    <div id="pair-panel" style="display:none; margin-top:16px;">
+      <div class="pair-grid">
+        <div>
+          <div class="label">8 位配对码</div>
+          <div class="code" id="code">--------</div>
+          <div class="hint" id="countdown"></div>
+          <div class="label">中转地址（Relay）</div>
+          <div class="value" id="relay"></div>
+          <div class="row" style="margin-top:10px;">
+            <button class="secondary" id="btn-copy-code">复制配对码</button>
+            <button class="secondary" id="btn-copy-relay">复制中转地址</button>
+          </div>
+        </div>
+        <div class="qr">
+          <div id="qrbox"></div>
+          <div class="hint">手机 App 点“扫描电脑二维码”</div>
+        </div>
+      </div>
+    </div>
+    <div id="pair-msg"></div>
+  </section>
+
+  <section class="card">
+    <h2>3. 手机端连接</h2>
+    <ol>
+      <li>在手机安装同版本的 <b>掌中DSH APK</b>。</li>
+      <li>确保手机和这台电脑都配置了同一个自建 Relay 地址（开源版不内置公共中转）。</li>
+      <li>打开手机 App 的配对页，点击“扫描电脑二维码”，扫描上方二维码即可自动填入中转地址与配对码；也可以手动输入上方 8 位配对码。</li>
+      <li>配对成功后，本页会自动显示已连接设备名。</li>
+    </ol>
+    <p class="hint">安全提示：配对码 5 分钟内有效且只能使用一次；请勿把二维码或配对码发给不信任的人。</p>
+  </section>
+
+  <section class="card">
+    <h2>常见问题</h2>
+    <ul>
+      <li><b>提示找不到 DeepSeek Harness：</b>请先安装并登录一次 DeepSeek Harness；若安装在自定义目录，重新运行安装器并选择正确目录。</li>
+      <li><b>提示配置缺失：</b>重新运行安装器，填入你自己的 Relay 地址和 bridgeToken（与 Relay 服务端 <code>DSH_RELAY_BRIDGE_TOKEN</code> 一致）。</li>
+      <li><b>生成配对码失败：</b>检查电脑能否访问 Relay 地址、防火墙是否放行、Relay 服务是否运行。</li>
+      <li><b>手机连不上：</b>确认手机填写的是同一个 Relay 地址，且 Relay 使用有效 HTTPS/WSS 证书。</li>
+    </ul>
+  </section>
+  <footer>掌中DSH · 开源自托管 · 本页仅本机访问</footer>
+</main>
+<script src="/qrcode.js"></script>
+<script>
+(function () {
+  const token = new URLSearchParams(location.search).get("t") || "";
+  const $ = (id) => document.getElementById(id);
+  let pollTimer = null;
+  let countdownTimer = null;
+  let currentCode = "";
+  let currentRelay = "";
+  let currentExpires = 0;
+
+  async function api(path, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = Object.assign({ "X-Pair-Token": token }, opts.headers || {});
+    const res = await fetch(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function renderDoctor(d) {
+    const box = $("checks");
+    box.innerHTML = "";
+    for (const c of d.checks || []) {
+      const item = el("div", "check");
+      const name = el("div", "name", c.label);
+      name.appendChild(el("span", "pill " + (c.ok ? "ok" : "bad"), c.ok ? "通过" : "未通过"));
+      item.appendChild(name);
+      item.appendChild(el("div", "detail", c.detail || ""));
+      if (!c.ok && c.hint) item.appendChild(el("div", "detail", c.hint));
+      box.appendChild(item);
+    }
+    $("doctor-hint").textContent = d.ok ? "环境检查全部通过，可以生成配对码。" : "存在未通过项；可按提示修复后点“重新检查”。部分项目不影响配对码生成，但手机连接电脑执行任务前需要修复。";
+  }
+
+  async function refreshStatus() {
+    try {
+      const d = await api("/api/status");
+      renderDoctor(d.doctor || { checks: [] });
+      if (d.pair && d.pair.paired) showPaired(d.pair.deviceName);
+      else if (d.pair && d.pair.error && !d.pair.code) showError(d.pair.error);
+    } catch (e) {
+      $("doctor-hint").textContent = "无法读取状态：" + e.message;
+    }
+  }
+
+  function stopTimers() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (countdownTimer) clearInterval(countdownTimer);
+    pollTimer = null;
+    countdownTimer = null;
+  }
+
+  function showError(msg) {
+    const box = $("pair-msg");
+    box.innerHTML = "";
+    box.appendChild(el("div", "error", msg));
+  }
+
+  function showPaired(name) {
+    stopTimers();
+    $("pair-state").textContent = "配对完成";
+    $("btn-pair").disabled = false;
+    $("pair-msg").innerHTML = "";
+    $("pair-msg").appendChild(el("div", "success", "配对成功，已绑定设备：" + (name || "安卓设备")));
+    const box = $("qrbox");
+    if (box) box.innerHTML = "";
+  }
+
+  function renderCountdown() {
+    const left = Math.max(0, Math.ceil((currentExpires - Date.now()) / 1000));
+    $("countdown").textContent = left > 0 ? ("有效期剩余 " + left + " 秒") : "配对码已过期，请重新生成";
+  }
+
+  function renderQr(relay, code) {
+    const box = $("qrbox");
+    box.innerHTML = "";
+    try {
+      const uri = "dshremote://pair?relay=" + encodeURIComponent(relay) + "&code=" + encodeURIComponent(code);
+      const qr = qrcode(0, "M");
+      qr.addData(uri);
+      qr.make();
+      box.innerHTML = qr.createSvgTag(5, 2);
+    } catch (e) {
+      box.appendChild(el("div", "hint", "二维码生成失败，请手动输入配对码"));
+    }
+  }
+
+  async function startPair() {
+    $("btn-pair").disabled = true;
+    $("pair-msg").innerHTML = "";
+    $("pair-state").textContent = "正在生成…";
+    stopTimers();
+    try {
+      const r = await api("/api/pair/new", { method: "POST" });
+      currentCode = r.code;
+      currentRelay = r.relayUrl;
+      currentExpires = r.expiresAt;
+      $("pair-panel").style.display = "block";
+      $("code").textContent = r.code;
+      $("relay").textContent = r.relayUrl;
+      renderQr(r.relayUrl, r.code);
+      renderCountdown();
+      $("pair-state").textContent = "等待手机输入配对码…";
+      $("btn-pair").disabled = false;
+      countdownTimer = setInterval(renderCountdown, 500);
+      pollTimer = setInterval(async () => {
+        try {
+          const s = await api("/api/pair/status");
+          if (s.paired) showPaired(s.deviceName);
+          else if (s.error && !s.active) { stopTimers(); showError(s.error); $("btn-pair").disabled = false; }
+        } catch (e) { /* 忽略瞬断 */ }
+      }, 1500);
+    } catch (e) {
+      $("pair-state").textContent = "生成失败";
+      showError(e.message || "生成配对码失败");
+      $("btn-pair").disabled = false;
+    }
+  }
+
+  $("btn-check").addEventListener("click", refreshStatus);
+  $("btn-pair").addEventListener("click", startPair);
+  $("btn-copy-code").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(currentCode); $("pair-state").textContent = "已复制配对码"; } catch (e) { $("pair-state").textContent = "复制失败，请手动选择"; }
+  });
+  $("btn-copy-relay").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(currentRelay); $("pair-state").textContent = "已复制中转地址"; } catch (e) { $("pair-state").textContent = "复制失败，请手动选择"; }
+  });
+
+  refreshStatus();
+  setInterval(refreshStatus, 5000);
+})();
+</script>
+</body>
+</html>

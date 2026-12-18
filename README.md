@@ -10,9 +10,11 @@
 
 ## 下载安装
 
-- 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 下载 `dsh-remote-0.4.0-release.apk`（v0.4.0 起为正式签名 Release 构建，Android 8.0+；首次安装需允许“安装未知应用”）。
-- 校验：`SHA-256 = f37a2a2c2258d0fa9f71e8482f51f7d5efe6ac2db708f877d38312bf7d72fa27`（与 Release 附件 `.sha256` 一致）
-- 源码构建：见下方“构建 Android App”；仓库不把 APK 提交进 Git 历史，发行包通过 Releases 分发。
+- 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 获取对应资产：
+  - Android 手机端：`dsh-remote-<version>-release.apk`（v0.4.0 起为正式签名 Release 构建，Android 8.0+；首次安装需允许“安装未知应用”）。
+  - Windows 电脑端：`zhangzhong-dsh-pc-<version>-win-x64.zip`（内置便携 Node 运行时，无需安装 Node.js / Python / VC 运行库，不需要管理员权限；下一个 Release 起提供，当前可从源码构建）。
+- 校验：每个 Release 资产旁均提供 `.sha256` 文件，下载后可用 `certutil -hashfile <文件> SHA256` 核对。
+- 源码构建：见下方“构建 Android App”和“构建 PC 发布包”；仓库不把 APK/PC zip 提交进 Git 历史，发行包通过 Releases 分发。
 
 ## 功能
 
@@ -20,6 +22,7 @@
 - **中途审批**：工具调用触发审批时，手机端弹出审批卡，可选择「允许一次」「本会话同类只读允许」或「拒绝」；高危操作有单独提示，超时自动拒绝。
 - **回答模型提问**：支持选项与自由文本回答，回答写回原会话。
 - **图片上传**：聊天输入框支持拍照和相册多选（最多 4 张），自动压缩后由模型读取。
+- **扫码配对与离线指引**：PC 安装包内置配对助手本地页面，显示环境自检、8 位配对码与二维码；手机配对页可拍摄电脑屏幕二维码自动填入 Relay 地址与配对码。
 - **主动通知**：任务完成、待审批、待回答、余额不足时推送通知；通知栏默认隐藏正文，支持免打扰和按会话静音。
 - **会话与工作区管理**：搜索、重命名、置顶、静音、删除、多工作区筛选、停止当前轮次。
 - **额度与用量**：展示 DeepSeek 账户余额/累计消费、本机日志聚合的 Token 用量（今日/7 天/30 天/全部、按会话/按模型），以及审批审计日志。
@@ -56,8 +59,8 @@
 | 组件 | 要求 |
 |---|---|
 | Android | 8.0+（minSdk 26），targetSdk 35 |
-| PC | Windows，已安装并登录 DeepSeek Harness（`dsh` 可用） |
-| Node.js | 20+（本项目在 Node 24 验证；桥零第三方依赖） |
+| PC | Windows 10/11 x64，已安装并登录 DeepSeek Harness（DSH） |
+| PC 运行时 | 发布包内置便携 Node 运行时，用户无需安装；从源码运行需要 Node.js 20+（桥零第三方依赖） |
 | Relay（跨网需要） | 任意有公网 IP 的 Linux VPS + 域名；也可以改用 Tailscale 等隧道 |
 
 ### 2. 部署 Relay
@@ -77,6 +80,16 @@ curl https://<你的域名>/api/dsh-relay/v1/health
 
 ### 3. 安装 PC 桥并配对
 
+**推荐：使用 PC 发布包（下一个 Release 起提供，或按下方“构建 PC 发布包”本地生成）**
+
+1. 解压 `zhangzhong-dsh-pc-<version>-win-x64.zip`，双击根目录 `install.cmd`。
+2. 安装器确认 DeepSeek Harness 目录后，填入你的自建 Relay 地址和 `bridgeToken`；无需管理员权限、无需预装 Node.js。
+3. 安装完成后自动打开「掌中DSH 上手指引」本地页面：检查环境 → 生成 8 位配对码与二维码。
+4. 打开手机 App 配对页，点「扫描电脑上的二维码」拍摄电脑屏幕上的二维码，自动填入 Relay 地址与配对码并连接；也可以手动填写。
+5. 之后可随时双击桌面 “ZhongDsh Pair Helper” 重新打开配对助手。
+
+**从源码安装（开发/自定义环境）**
+
 在仓库根目录执行（PowerShell）：
 
 ```powershell
@@ -85,11 +98,15 @@ powershell -ExecutionPolicy Bypass -File 源码\bridge\install\install-windows.p
   -BridgeToken "<与 Relay 相同的 bridgeToken>"
 ```
 
-安装脚本会把桥复制到 `%LOCALAPPDATA%\zhongdsh-bridge`、写入当前用户配置，并注册看门狗定时巡检。之后生成一次性配对码：
+安装脚本会把桥复制到 `%LOCALAPPDATA%\zhongdsh-bridge`、写入当前用户配置，并注册看门狗。生成一次性配对码：
 
 ```powershell
 cd 源码\bridge
 node cli.mjs pair --ttl 300
+# 或打开本地配对助手页面（含二维码与环境自检）：
+node cli.mjs pair-ui
+# 仅输出环境检查 JSON：
+node cli.mjs doctor --json
 ```
 
 ### 4. 构建 Android App
@@ -110,11 +127,24 @@ $env:DSH_RELEASE_KEY_PASSWORD = "<key 密码>"
 # 产物：app\build\outputs\apk\release\app-release.apk
 ```
 
-需要 JDK 17+ 与 Android SDK 35。仓库不把构建产物提交进 Git 历史，预构建 APK 通过 GitHub Releases 发布；release 签名文件、密码和本地 `签名/` 目录已被 `.gitignore` 排除，请不要提交。推 `v*` 标签会触发 `.github/workflows/release.yml`，从仓库 Secrets 读取 `RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 自动构建并上传 Release。
+需要 JDK 17+ 与 Android SDK 35。仓库不把构建产物提交进 Git 历史，预构建 APK 通过 GitHub Releases 发布；release 签名文件、密码和本地 `签名/` 目录已被 `.gitignore` 排除，请不要提交。推 `v*` 标签会触发 `.github/workflows/release.yml`，从仓库 Secrets 读取 `RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 自动构建并上传 Release；同一工作流还会构建 PC 免依赖发布包并上传到同一 Release。
+
+### 4.1 构建 PC 发布包
+
+需要一个 `node.exe`（Node.js 20+，Windows x64）作为被内置的便携运行时；构建出的 zip 用户端不再需要安装 Node：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.ps1 `
+  -Version "0.5.0" `
+  -NodeExe "C:\path\to\node.exe"
+# 产物：安装包\zhangzhong-dsh-pc-0.5.0-win-x64.zip 与 .sha256
+```
+
+发布包内包含桥代码、`runtime\node.exe`、安装器、看门狗、配对助手、离线引导页与 MIT 二维码生成库；目标机器只需 Windows 10/11 x64 + 已安装登录的 DeepSeek Harness + 可达的自建 Relay。
 
 ### 5. 开始使用
 
-1. 手机打开「掌中DSH」，填写中转地址 `https://<你的域名>/api/dsh-relay/v1`、8 位配对码和设备名。
+1. 手机打开「掌中DSH」，在配对页点「扫描电脑上的二维码」拍摄电脑配对助手页面二维码，自动填入中转地址与 8 位配对码；也可以手动填写中转地址 `https://<你的域名>/api/dsh-relay/v1`、配对码和设备名。
 2. 在会话列表选择一条桌面端已有会话，或点「+ 新会话」。
 3. 运行中出现审批卡或提问卡时直接作答；结果会写回同一条会话。
 4. 离开 App 后由前台服务保持连接，任务完成或待审批时推送通知。

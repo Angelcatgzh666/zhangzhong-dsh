@@ -21,6 +21,7 @@
 - **权限**：手机端权限面板只收紧不放宽，可收紧到 `read-only`；`workspace-write` / `danger-full-access` 不开放给远程，未知状态只允许先收紧到 `read-only`。
 - **通知**：通知栏默认隐藏回复正文；Relay 离线队列不保存消息标题与正文；E2E 启用后队列只保存密文。
 - **本地文件**：桥配置、设备列表与审计日志限制为当前用户可读写；写入 `workspace.json` 使用跨进程文件锁。
+- **配对助手与扫码**：`pair-ui` 只绑定 `127.0.0.1` 随机端口，页面与 API 需要 URL 中的随机访问令牌（API 通过 `X-Pair-Token` 校验），30 分钟无操作自动退出；不会上传配置或配对码。手机扫码使用系统相机拍照后在本地用 ZXing 解码，只接受 `dshremote://pair` 且 `https/wss` 地址与 8 位数字配对码，不新增相机权限。PC 发布包不内置任何公共中转地址、域名或 bridgeToken，便携 Node 运行时随包分发（MIT）。
 
 ## 已知残余风险（截至 0.4.0）
 
@@ -28,7 +29,8 @@
 - 手机端权限只收紧不放宽：`workspace-write` / `danger-full-access` 仍需在桌面端切换；若桌面端手动切到 auto/完全访问，手机端会沿用桌面设置。
 - E2E 需要 App / PC 桥 / Relay 三端均为 0.4.0+；与旧版 Relay 配对时保留无公钥兼容路径（仅 TLS），旧 Relay 的消息队列/元数据仍可被 Relay 运维者看到。
 - 多电脑仅为手机端保存多份档案并切换；Relay 仍为单桥单设备通道，不支持多台电脑同时在线。
-- FCM/厂商推送、扫码配对、局域网直连、P2P 打洞尚未实现；自适应布局尚未在全部真机分辨率与字体缩放下逐一截图回归。
+- FCM/厂商推送、局域网直连、P2P 打洞尚未实现；扫码配对为拍摄二维码照片后本地解码，不是实时取景；自适应布局尚未在全部真机分辨率与字体缩放下逐一截图回归。
+- PC 免依赖发布包面向 Windows 10/11 x64；仍需用户已安装并登录 DeepSeek Harness，并自备可达 Relay 或组网方案；未签名 zip 可能触发 SmartScreen 提示。
 - 正式签名 APK 的密钥由维护者离线保存；如密钥泄露请立即更换并在 Release 说明中公告。
 
 基线审计记录见 [docs/security-audit.md](docs/security-audit.md)，最新路线图与残余风险见 [docs/roadmap.md](docs/roadmap.md)。

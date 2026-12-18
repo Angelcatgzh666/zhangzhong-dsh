@@ -6,6 +6,8 @@ import { DshRuntime } from "./src/runtime.mjs";
 import { DEFAULT_WORKSPACE_DIR, DSH_HOME } from "./src/paths.mjs";
 import { loadConfig, CONFIG_FILE } from "./src/config.mjs";
 import { startBridge, createPairingSession } from "./src/bridge.mjs";
+import { runDoctor } from "./src/doctor.mjs";
+import { startPairUiServer } from "./src/pair-ui.mjs";
 
 const [cmd, ...rest] = process.argv.slice(2);
 
@@ -170,6 +172,44 @@ async function cmdPair() {
 }
 
 /** 吊销已配对设备：调用 relay 的 /unpair，清空设备令牌并断开手机连接。手机需重新配对才能再用。 */
+async function cmdDoctor(asJson) {
+  const cfg = loadConfig();
+  const report = runDoctor(cfg);
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`掌中DSH 环境自检（${report.platform}/${report.arch}）`);
+    for (const c of report.checks) {
+      console.log(`${c.ok ? "[OK]" : "[FAIL]"} ${c.label}: ${c.detail}`);
+      if (!c.ok && c.hint) console.log(`       建议: ${c.hint}`);
+    }
+    console.log(`配置目录: ${report.mobileHome}`);
+  }
+  if (!report.ok) process.exitCode = 1;
+}
+
+async function cmdPairUi() {
+  const cfg = loadConfig();
+  const noOpen = rest.includes("--no-open");
+  const ttlIdx = rest.indexOf("--ttl");
+  const ttlSec = ttlIdx >= 0 ? Number(rest[ttlIdx + 1]) || 300 : 300;
+  const server = await startPairUiServer({
+    cfg,
+    ttlSec,
+    openBrowser: !noOpen,
+    logger: (s) => logLine(s),
+  });
+  console.log(`配对助手已启动：${server.url}`);
+  console.log("本页面仅监听 127.0.0.1；关闭终端或按 Ctrl+C 结束。");
+  const shutdown = () => {
+    server.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  await new Promise(() => {});
+}
+
 async function cmdUnpair() {
   const cfg = loadConfig();
   const base = cfg.relayUrl.replace(/^ws/i, "http").replace(/\/ws(\?.*)?$/, "");
@@ -187,9 +227,13 @@ async function cmdUnpair() {
 
 if (!cmd || cmd === "-h" || cmd === "--help") {
   console.log(
-    "用法: node cli.mjs <sessions | transcript <id> [--json] | resume-test <id> | smoke [text] | serve | pair [--ttl 秒] | unpair>",
+    "用法: node cli.mjs <sessions | transcript <id> [--json] | resume-test <id> | smoke [text] | serve | pair [--ttl 秒] | unpair | doctor [--json] | pair-ui [--no-open] [--ttl 秒]>",
   );
   process.exit(0);
+} else if (cmd === "doctor") {
+  await cmdDoctor(rest.includes("--json"));
+} else if (cmd === "pair-ui") {
+  await cmdPairUi();
 } else if (cmd === "unpair") {
   await cmdUnpair();
 } else if (cmd === "sessions") {

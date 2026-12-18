@@ -2,6 +2,22 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### Added
+
+- PC 免依赖发布包：`build-pc-release.ps1` 生成 `zhangzhong-dsh-pc-<version>-win-x64.zip`，内置便携 `runtime/node.exe`、桥、看门狗、配对助手与离线引导页；目标电脑无需安装 Node.js / Python / VC 运行库，无需管理员权限。
+- PC 安装器支持自定义 DSH 安装目录（写入 `config.json` 的 `dshInstallDir`）、静默 smoke 参数（`-InstallDir` / `-ConfigDir` / `-NoStartup` / `-NoStart` / `-NoBrowser` / `-NoShortcut` / `-SkipDshCheck`），使用 `wscript` 隐藏启动看门狗和配对助手，并创建桌面 “ZhongDsh Pair Helper” 快捷方式。
+- 新增 `cli.mjs doctor [--json]` 环境自检与 `cli.mjs pair-ui` 一键配对助手：仅监听 `127.0.0.1` 随机端口、随机访问令牌、30 分钟空闲自动退出；本地页面展示运行时/配置/DSH/登录检查、8 位配对码、倒计时、二维码与配对状态。
+- Android 配对页新增“扫描电脑上的二维码”：系统相机拍照后使用 ZXing 本地解码 `dshremote://pair?relay=...&code=...`，自动填入 Relay 地址与配对码；不新增相机权限。
+- CI 新增 Windows PC 打包与临时目录安装 smoke；Release 工作流新增 `windows-pc-release` 作业，将 PC zip 与 `.sha256` 上传到同一 Release。
+- 桥测试新增 `pair-ui.test.mjs`（本地页面/二维码脚本/鉴权/配对码/配对完成流程）。
+
+### Changed
+
+- `paths.mjs` 支持在未设置 `DSH_INSTALL_DIR` 时读取 `~/.dsh-mobile/config.json` 的 `dshInstallDir`，兼容自定义 DSH 安装目录。
+- README、使用说明与安全策略补充 PC 免依赖安装、配对助手与扫码配对流程；明确开源版不内置公共中转。
+
 ## [0.4.0] - 2026-12-18
 
 ### Security

@@ -1,6 +1,9 @@
 package com.dshremote.app.ui
 
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,10 +36,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.dshremote.app.LinkClient
 import com.dshremote.app.LinkException
 import com.dshremote.app.Prefs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
@@ -44,8 +52,50 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
     var code by remember { mutableStateOf("") }
     var deviceName by remember { mutableStateOf("Android-" + Build.MODEL) }
     var busy by remember { mutableStateOf(false) }
+    var qrBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val qrUri = remember { mutableStateOf<Uri?>(null) }
     val scope = rememberCoroutineScope()
+    val qrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (!ok) return@rememberLauncherForActivityResult
+        val uri = qrUri.value
+        if (uri == null) {
+            error = "未拿到二维码照片"
+            return@rememberLauncherForActivityResult
+        }
+        qrBusy = true
+        error = null
+        scope.launch {
+            try {
+                val decoded = withContext(Dispatchers.IO) {
+                    val text = PairQr.decodeImage(ctx, uri)
+                    text?.let { PairQr.parse(it) }
+                }
+                if (decoded == null) {
+                    error = "未识别到掌中DSH配对二维码，请对准电脑配对页面上的二维码重拍"
+                } else {
+                    base = decoded.relay
+                    code = decoded.code
+                    error = null
+                }
+            } catch (e: Exception) {
+                error = "二维码识别失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                qrBusy = false
+            }
+        }
+    }
+    val launchQrScan: () -> Unit = {
+        try {
+            val file = File(ctx.cacheDir, "camera/qr_${System.currentTimeMillis()}.jpg")
+            file.parentFile?.mkdirs()
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+            qrUri.value = uri
+            qrLauncher.launch(uri)
+        } catch (e: Exception) {
+            error = e.message ?: "无法打开相机"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -60,10 +110,21 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
         Spacer(Modifier.height(24.dp))
         Text("掌中DSH", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
-            "把手机和常开的电脑端配对：先在电脑上运行 `node cli.mjs pair` 获取 8 位配对码（5 分钟内有效）。",
+            "把手机和常开的电脑端配对：先在电脑上双击 “ZhongDsh Pair Helper” 生成配对码（5 分钟内有效），再扫描页面二维码，或手动填写下方信息。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        OutlinedButton(
+            onClick = { launchQrScan() },
+            enabled = !busy && !qrBusy,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+        ) {
+            if (qrBusy) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Text("扫描电脑上的二维码")
+            }
+        }
         OutlinedTextField(
             value = base,
             onValueChange = { base = it },

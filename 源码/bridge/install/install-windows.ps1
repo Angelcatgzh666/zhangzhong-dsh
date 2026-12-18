@@ -1,82 +1,172 @@
 #requires -Version 5.1
 <#
-  ZhongDsh (掌中DSH) Windows one-click installer.
-  - Checks Node.js (>= 20) and DeepSeek Harness install directory
-  - Copies bridge files to %LOCALAPPDATA%\zhongdsh-bridge
-  - Writes %USERPROFILE%\.dsh-mobile\config.json (permissions: current user only)
-  - Registers a watchdog in HKCU Run so the bridge restarts after crash/reboot
-  Usage:
-    powershell -ExecutionPolicy Bypass -File install-windows.ps1 -RelayUrl https://<your-domain>/api/dsh-relay/v1 -BridgeToken <token>
+  ZhongDsh (掌中DSH) Windows installer.
+  - Works without system Node.js when the release package contains runtime\node.exe
+  - Copies bridge files to %LOCALAPPDATA%\zhongdsh-bridge (no admin required)
+  - Writes ~/.dsh-mobile/config.json (current-user ACL)
+  - Registers hidden watchdog in HKCU Run and creates Pair Helper shortcut
+  Usage (packaged):
+    double-click install.cmd
+  Usage (scripted/test):
+    powershell -ExecutionPolicy Bypass -File install-windows.ps1 -RelayUrl https://relay.example.com/api/dsh-relay/v1 -BridgeToken <token>
 #>
 param(
   [string]$RelayUrl = $env:DSH_MOBILE_RELAY_URL,
   [string]$BridgeToken = $env:DSH_MOBILE_BRIDGE_TOKEN,
-  [string]$Workspace = (Join-Path $env:USERPROFILE "Documents\deepseek-harness\default-workspace")
+  [string]$Workspace = (Join-Path $env:USERPROFILE "Documents\deepseek-harness\default-workspace"),
+  [string]$DshInstallDir = $env:DSH_INSTALL_DIR,
+  [string]$InstallDir = "",
+  [string]$ConfigDir = "",
+  [switch]$NoStartup,
+  [switch]$NoStart,
+  [switch]$NoBrowser,
+  [switch]$NoShortcut,
+  [switch]$SkipDshCheck
 )
 $ErrorActionPreference = "Stop"
 
 function Fail($msg) { Write-Host "[zhongdsh] ERROR: $msg" -ForegroundColor Red; exit 1 }
 
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) { Fail "Node.js not found in PATH. Install Node.js 20+ first: https://nodejs.org/" }
-$nodeVer = (& $node.Source -v).TrimStart("v")
-$major = [int]($nodeVer.Split(".")[0])
+if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "zhongdsh-bridge" }
+if (-not $ConfigDir) {
+  if ($env:DSH_MOBILE_HOME) { $ConfigDir = $env:DSH_MOBILE_HOME }
+  else { $ConfigDir = Join-Path $env:USERPROFILE ".dsh-mobile" }
+}
+
+$src = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path (Join-Path $src "cli.mjs"))) { $src = $PSScriptRoot }
+if (-not (Test-Path (Join-Path $src "cli.mjs"))) { Fail "cli.mjs not found next to installer." }
+
+# Runtime: prefer bundled portable Node, fall back to system Node only for source/dev installs.
+$bundledNode = Join-Path $src "runtime\node.exe"
+$nodeExe = ""
+if (Test-Path -LiteralPath $bundledNode) {
+  $nodeExe = $bundledNode
+  Write-Host "[zhongdsh] Using bundled portable Node runtime."
+} else {
+  $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $nodeCmd) { Fail "Bundled runtime\node.exe not found and system Node.js is unavailable." }
+  $nodeExe = $nodeCmd.Source
+}
+$nodeVer = (& $nodeExe -v).Trim().TrimStart("v")
+$major = 0
+try { $major = [int]($nodeVer.Split(".")[0]) } catch { $major = 0 }
 if ($major -lt 20) { Fail "Node.js $nodeVer is too old; Node.js 20+ required." }
+
+# DSH location: default path, existing config, parameter, or interactive prompt.
+if (-not $DshInstallDir) {
+  $cfgCandidate = Join-Path $ConfigDir "config.json"
+  if (Test-Path -LiteralPath $cfgCandidate) {
+    try {
+      $oldCfg = Get-Content -LiteralPath $cfgCandidate -Raw | ConvertFrom-Json
+      if ($oldCfg.dshInstallDir) { $DshInstallDir = [string]$oldCfg.dshInstallDir }
+    } catch { }
+  }
+}
+if (-not $DshInstallDir) { $DshInstallDir = Join-Path $env:LOCALAPPDATA "Programs\DeepSeek Harness" }
+$dshExe = Join-Path $DshInstallDir "DeepSeek Harness.exe"
+if (-not (Test-Path -LiteralPath $dshExe)) {
+  if ($SkipDshCheck) {
+    Write-Host "[zhongdsh] WARNING: DeepSeek Harness not found at $DshInstallDir (smoke mode skips check)." -ForegroundColor Yellow
+  } else {
+    Write-Host "[zhongdsh] DeepSeek Harness not found at: $DshInstallDir"
+    Write-Host "[zhongdsh] Install and sign in to DeepSeek Harness first, then run this installer again."
+    $entered = Read-Host "Press Enter to use the default path, or paste the DeepSeek Harness install directory"
+    if ($entered) {
+      $DshInstallDir = $entered.Trim().Trim('"')
+      $dshExe = Join-Path $DshInstallDir "DeepSeek Harness.exe"
+    }
+    if (-not (Test-Path -LiteralPath $dshExe)) { Fail "DeepSeek Harness.exe not found. Please install DeepSeek Harness first." }
+  }
+}
 
 if (-not $RelayUrl) { $RelayUrl = Read-Host "Relay URL (e.g. https://relay.example.com/api/dsh-relay/v1)" }
 if (-not $BridgeToken) { $BridgeToken = Read-Host "Bridge token (same as DSH_RELAY_BRIDGE_TOKEN on your relay)" }
 if (-not $RelayUrl -or -not $BridgeToken) { Fail "RelayUrl and BridgeToken are required." }
 if ($RelayUrl -notmatch '^(https?|wss?)://') { Fail "RelayUrl must start with https:// or wss://" }
 
-$src = Split-Path -Parent $PSScriptRoot
-if (-not (Test-Path (Join-Path $src "cli.mjs"))) { $src = $PSScriptRoot }
-if (-not (Test-Path (Join-Path $src "cli.mjs"))) { Fail "cli.mjs not found next to installer." }
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$srcFull = [System.IO.Path]::GetFullPath($src).TrimEnd('\')
+$dstFull = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+if ($srcFull -ne $dstFull) {
+  Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -notin @("test", ".git", ".gitignore", "dev-client.mjs") } | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Recurse -Force
+  }
+}
 
-$installDir = Join-Path $env:LOCALAPPDATA "zhongdsh-bridge"
-New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-Copy-Item (Join-Path $src "*") $installDir -Recurse -Force
-
-$mobileDir = Join-Path $env:USERPROFILE ".dsh-mobile"
+$mobileDir = $ConfigDir
 New-Item -ItemType Directory -Force -Path $mobileDir | Out-Null
 $cfgFile = Join-Path $mobileDir "config.json"
 $cfg = @{
   relayUrl = $RelayUrl.Trim().TrimEnd("/")
   bridgeToken = $BridgeToken
   workspace = $Workspace
+  dshInstallDir = $DshInstallDir
   approvalTimeoutSec = 120
   questionTimeoutSec = 180
   lowBalanceCny = 5
   balanceCheckMin = 30
 }
-$cfg | ConvertTo-Json | Set-Content -Path $cfgFile -Encoding UTF8
-try { icacls $cfgFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null } catch {}
+$cfg | ConvertTo-Json | Set-Content -LiteralPath $cfgFile -Encoding UTF8
+try { icacls $cfgFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null } catch { }
 
-$watchdog = @'
-$ErrorActionPreference = "SilentlyContinue"
-$node = (Get-Command node).Source
-$dir = Join-Path $env:LOCALAPPDATA "zhongdsh-bridge"
-$logDir = Join-Path $env:USERPROFILE ".dsh-mobile"
-$lock = Join-Path $logDir "watchdog.lock"
-$fs = $null
-try { $fs = [System.IO.File]::Open($lock, "OpenOrCreate", "ReadWrite", "None") } catch { exit 0 }
-while ($true) {
-  $p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like "*zhongdsh-bridge*cli.mjs*serve*" }
-  if (-not $p) {
-    Start-Process -FilePath $node -ArgumentList @((Join-Path $dir "cli.mjs"), "serve") -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir "bridge.out.log") -RedirectStandardError (Join-Path $logDir "bridge.err.log")
+# Use installed runtime path for launchers; fall back to the runtime used at install time.
+$installedNode = Join-Path $InstallDir "runtime\node.exe"
+if (-not (Test-Path -LiteralPath $installedNode)) { $installedNode = $nodeExe }
+$watchdogMjs = Join-Path $InstallDir "watchdog.mjs"
+$cliMjs = Join-Path $InstallDir "cli.mjs"
+$watchdogVbs = Join-Path $InstallDir "watchdog.vbs"
+$pairUiVbs = Join-Path $InstallDir "pair-ui.vbs"
+
+$watchdogVbsText = @'
+Set sh = CreateObject("WScript.Shell")
+sh.Run Chr(34) & "__NODE__" & Chr(34) & " " & Chr(34) & "__SCRIPT__" & Chr(34), 0, False
+'@.Replace("__NODE__", $installedNode).Replace("__SCRIPT__", $watchdogMjs)
+Set-Content -LiteralPath $watchdogVbs -Value $watchdogVbsText -Encoding ASCII
+
+$pairUiVbsText = @'
+Set sh = CreateObject("WScript.Shell")
+sh.Run Chr(34) & "__NODE__" & Chr(34) & " " & Chr(34) & "__SCRIPT__" & Chr(34) & " pair-ui", 0, False
+'@.Replace("__NODE__", $installedNode).Replace("__SCRIPT__", $cliMjs)
+Set-Content -LiteralPath $pairUiVbs -Value $pairUiVbsText -Encoding ASCII
+
+# Desktop shortcut for one-click pairing helper (works without opening a console).
+if (-not $NoShortcut) {
+  try {
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    $shell = New-Object -ComObject WScript.Shell
+    $lnkPath = Join-Path $desktop "ZhongDsh Pair Helper.lnk"
+    $lnk = $shell.CreateShortcut($lnkPath)
+    $lnk.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"
+    $lnk.Arguments = '"' + $pairUiVbs + '"'
+    $lnk.WorkingDirectory = $InstallDir
+    $lnk.IconLocation = "$installedNode,0"
+    $lnk.Description = "ZhongDsh pairing helper (local only)"
+    $lnk.Save()
+  } catch {
+    Write-Host "[zhongdsh] WARNING: could not create desktop shortcut: $($_.Exception.Message)" -ForegroundColor Yellow
   }
-  Start-Sleep -Seconds 30
 }
-'@
-$watchdogPath = Join-Path $installDir "watchdog.ps1"
-Set-Content -Path $watchdogPath -Value $watchdog -Encoding UTF8
 
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-Set-ItemProperty -Path $runKey -Name "ZhongDsh-Bridge" -Value ("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $watchdogPath + "`"")
+if (-not $NoStartup) {
+  $runValue = 'wscript.exe "' + $watchdogVbs + '"'
+  New-Item -Path $runKey -Force | Out-Null
+  Set-ItemProperty -Path $runKey -Name "ZhongDsh-Bridge" -Value $runValue
+}
 
-Write-Host "[zhongdsh] Bridge installed to $installDir"
+Write-Host "[zhongdsh] Bridge installed to $InstallDir"
 Write-Host "[zhongdsh] Config written to $cfgFile"
-Write-Host "[zhongdsh] Starting bridge via watchdog..."
-Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-WindowStyle Hidden","-ExecutionPolicy","Bypass","-File",$watchdogPath) -WindowStyle Hidden
-Start-Sleep -Seconds 3
-Write-Host "[zhongdsh] Next: run 'node `"$installDir\cli.mjs`" pair' and enter the 8-digit code in the app."
+Write-Host "[zhongdsh] DSH install dir: $DshInstallDir"
+if (-not $NoStart) {
+  Write-Host "[zhongdsh] Starting bridge via hidden watchdog..."
+  Start-Process -FilePath (Join-Path $env:SystemRoot "System32\wscript.exe") -ArgumentList @("`"$watchdogVbs`"") -WindowStyle Hidden
+  Start-Sleep -Milliseconds 800
+}
+if (-not $NoBrowser) {
+  Start-Process -FilePath (Join-Path $env:SystemRoot "System32\wscript.exe") -ArgumentList @("`"$pairUiVbs`"") -WindowStyle Hidden
+  Write-Host "[zhongdsh] Pair Helper will open in your browser. If it does not, run the desktop shortcut 'ZhongDsh Pair Helper'."
+} else {
+  Write-Host "[zhongdsh] Pair Helper shortcut created. Run 'cli.mjs pair-ui' or the desktop shortcut to open the guide."
+}
 Write-Host "[zhongdsh] Note: DeepSeek Harness must be installed and logged in on this PC."
