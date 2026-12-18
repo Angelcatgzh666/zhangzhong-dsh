@@ -1,8 +1,8 @@
 # 路线图与已知限制
 
-当前版本：v0.4.0（App versionCode 6 / bridge / relay 0.4.0）。
+当前版本：v0.5.0（App versionCode 7 / bridge / relay 0.5.0）。
 
-## 已完成（v0.1–v0.4）
+## 已完成（v0.1–v0.5）
 
 - P0–P6：端到端链路（App / PC 桥 / Relay）、审批与提问、图片上传、主动通知、同一条会话历史、会话管理、额度与用量页。
 - P7 安全加固：8 位配对码、会话级放行仅限只读、审批审计日志、Token 仅 AndroidKeyStore 加密保存、通知锁屏隐藏内容、Relay `/health` 脱敏、离线队列脱敏、Origin 校验与连接上限。
@@ -14,6 +14,7 @@
 - P9-3：端到端加密（ECDH P-256 + HKDF-SHA256 + AES-256-GCM；Relay 只转发与排队密文）。
 - P9-4（部分）：手机端多电脑档案与切换；Relay 仍为单桥单设备通道。
 - 发布工程：正式签名 Release APK、`v*` 标签自动构建工作流、CI 补齐全量桥测试 / Android debug 构建 / 隐私扫描、README 徽章与校验值。
+- P12：PC 免依赖发布包（内置便携 Node 运行时）、一键配对助手与离线引导页、手机扫码配对（ZXing 本地解码）、Windows PC 打包 CI 与同一 Release 双资产发布。
 
 ## 下一步
 

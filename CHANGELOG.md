@@ -2,7 +2,7 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.5.0] - 2026-12-18
 
 ### Added
 
@@ -17,6 +17,7 @@
 
 - `paths.mjs` 支持在未设置 `DSH_INSTALL_DIR` 时读取 `~/.dsh-mobile/config.json` 的 `dshInstallDir`，兼容自定义 DSH 安装目录。
 - README、使用说明与安全策略补充 PC 免依赖安装、配对助手与扫码配对流程；明确开源版不内置公共中转。
+- App `versionCode 7` / `versionName 0.5.0`；bridge 与 relay 版本升至 `0.5.0`。
 
 ## [0.4.0] - 2026-12-18
 

@@ -12,7 +12,7 @@
 
 - 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 获取对应资产：
   - Android 手机端：`dsh-remote-<version>-release.apk`（v0.4.0 起为正式签名 Release 构建，Android 8.0+；首次安装需允许“安装未知应用”）。
-  - Windows 电脑端：`zhangzhong-dsh-pc-<version>-win-x64.zip`（内置便携 Node 运行时，无需安装 Node.js / Python / VC 运行库，不需要管理员权限；下一个 Release 起提供，当前可从源码构建）。
+  - Windows 电脑端：`zhangzhong-dsh-pc-<version>-win-x64.zip`（内置便携 Node 运行时，无需安装 Node.js / Python / VC 运行库，不需要管理员权限）。
 - 校验：每个 Release 资产旁均提供 `.sha256` 文件，下载后可用 `certutil -hashfile <文件> SHA256` 核对。
 - 源码构建：见下方“构建 Android App”和“构建 PC 发布包”；仓库不把 APK/PC zip 提交进 Git 历史，发行包通过 Releases 分发。
 
@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.
 ## 测试
 
 ```powershell
-# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E 回归（59 项）
+# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E / 配对助手回归（61 项）
 node --test --test-concurrency=1 源码\bridge\test\*.test.mjs
 
 # Relay：本地安全与性能压测（使用临时端口与临时数据目录）
@@ -183,7 +183,7 @@ python 源码\relay\audit_relay.py
 - [使用说明](docs/usage.md)
 - [连接方式备选指南](docs/connections.md)
 - [安全与性能审计（v0.3.0）](docs/security-audit.md)
-- [v0.4.0 变更记录](CHANGELOG.md)
+- [v0.5.0 变更记录](CHANGELOG.md)
 - [路线图与已知限制](docs/roadmap.md)
 
 ## 安全与已知限制
@@ -194,7 +194,7 @@ python 源码\relay\audit_relay.py
 
 - 手机端权限面板只收紧不放宽：`workspace-write` / `danger-full-access` 仍需在桌面端切换；未知权限状态只允许先收紧到 `read-only`。
 - 多电脑为“手机保存多台电脑档案并切换”，Relay 仍为单桥单设备通道，尚不支持多台电脑同时在线。
-- 仅支持图片上传（最多 4 张）；文件类上传、扫码配对、局域网直连、P2P 打洞、系统级推送尚未实现。
+- 仅支持图片上传（最多 4 张）；文件类上传、局域网直连、P2P 打洞、系统级推送尚未实现。
 - E2E 加密需要 App、PC 桥、Relay 均为 0.4.0+；与旧版 Relay 配对时保留无公钥兼容路径（明文由 TLS 保护），建议三端同步升级。
 - 自适应布局已覆盖窄屏/宽屏/横屏的响应式约束，但尚未在全部真机分辨率与 1.3–1.5 倍字体下逐一截图回归。
 - 关闭 DSH 桌面端窗口/托盘不会停止遥控（桥托管独立无头运行时，属预期行为）；完整关闭需同时结束桥进程并停用看门狗。
