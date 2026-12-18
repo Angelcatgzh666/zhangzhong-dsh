@@ -181,6 +181,11 @@ export class RelayClient extends EventEmitter {
         if (wasAuthed) {
           this.logger(`[relay] 连接断开 code=${ev.code}`);
           this.emit("disconnected", { code: ev.code });
+          if (ev.code === 4002) {
+            this._fatal = true;
+            this.logger("[relay] 本机已被同通道的另一台桥替换（4002），停止自动重连");
+            this.emit("replaced", { code: ev.code });
+          }
         }
         if (this.autoReconnect && !this._closed && !this._fatal) this._scheduleReconnect();
       });

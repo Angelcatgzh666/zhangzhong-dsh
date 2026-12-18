@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-bridge",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "description": "PC 侧桥：托管 DSH SDK 运行时、投影会话历史、为手机端提供审批/提问/图片/通知能力",

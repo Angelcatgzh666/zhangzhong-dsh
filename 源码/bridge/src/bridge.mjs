@@ -55,6 +55,21 @@ export async function startBridge(cfg, { logger = () => {} } = {}) {
     logger(`[relay] ctrl ${JSON.stringify({ ...msg, devicePublicKey: msg?.devicePublicKey ? "[已省略]" : undefined }).slice(0, 200)}`);
   });
   transport.on("presence", (msg) => logger(`[relay] 手机端${msg.online ? "在线" : "离线"}`));
+  let replacedExiting = false;
+  transport.on("replaced", () => {
+    if (replacedExiting) return;
+    replacedExiting = true;
+    logger("[relay] 同一通道被另一台电脑占用（4002 replaced by new bridge）：本机停止自动重连并退出，避免两台电脑互踢。两台电脑同时使用需分别配置不同的 Relay 通道与 bridgeToken。");
+    try {
+      transport.close();
+    } catch {
+      /* ignore */
+    }
+    Promise.resolve()
+      .then(() => orchestrator.stop())
+      .catch(() => {})
+      .finally(() => process.exit(42));
+  });
 
   try {
     await orchestrator.start();

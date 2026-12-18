@@ -73,9 +73,19 @@ function start() {
   fs.closeSync(outFd);
   fs.closeSync(errFd);
   let startedAt = Date.now();
-  child.on("exit", () => {
+  child.on("exit", (code) => {
     child = null;
     if (stopping) return;
+    if (code === 42) {
+      stopping = true;
+      try {
+        fs.appendFileSync(OUT_LOG, `[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] [watchdog] 检测到 Relay 通道冲突（4002），已停止自动重启，避免与另一台电脑互踢。\n`);
+      } catch {
+        /* ignore */
+      }
+      cleanup();
+      process.exit(0);
+    }
     attempt = Date.now() - startedAt > 60_000 ? 0 : attempt + 1;
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
     setTimeout(start, delay);
