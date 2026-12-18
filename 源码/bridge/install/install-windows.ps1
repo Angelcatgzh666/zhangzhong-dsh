@@ -107,7 +107,7 @@ $cfg = @{
   lowBalanceCny = 5
   balanceCheckMin = 30
 }
-$cfg | ConvertTo-Json | Set-Content -LiteralPath $cfgFile -Encoding UTF8
+[System.IO.File]::WriteAllText($cfgFile, ($cfg | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 try { icacls $cfgFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null } catch { }
 
 # Use installed runtime path for launchers; fall back to the runtime used at install time.
