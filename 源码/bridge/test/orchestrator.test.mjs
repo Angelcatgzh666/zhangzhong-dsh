@@ -219,17 +219,23 @@ test("审批：推送卡片与通知，允许一次后放行；重复回答被�
 });
 
 test("审批超时默认拒绝（fail-closed）", async () => {
-  const { orch, events, getFake } = makeOrch({ approvalTimeoutMs: 60 });
-  await orch.start();
-  const fake = getFake();
-  const result = await fake.approvalHandler({ sessionId: "session-x", toolName: "edit_file" });
-  assert.deepEqual(result, { outcome: "rejected" });
-  const resolved = last(events, "approval.resolved");
-  assert.equal(resolved.data.by, "timeout");
-  assert.equal(resolved.data.outcome, "rejected");
-  assert.equal(last(events, "notify").data.kind, "approval_timeout");
-  assert.equal((await orch.handleRequest("getPending", {})).approvals.length, 0);
-  await orch.stop();
+  // 审批超时定时器带 unref（生产环境由服务进程维持事件循环）；单测需自己保活
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    const { orch, events, getFake } = makeOrch({ approvalTimeoutMs: 60 });
+    await orch.start();
+    const fake = getFake();
+    const result = await fake.approvalHandler({ sessionId: "session-x", toolName: "edit_file" });
+    assert.deepEqual(result, { outcome: "rejected" });
+    const resolved = last(events, "approval.resolved");
+    assert.equal(resolved.data.by, "timeout");
+    assert.equal(resolved.data.outcome, "rejected");
+    assert.equal(last(events, "notify").data.kind, "approval_timeout");
+    assert.equal((await orch.handleRequest("getPending", {})).approvals.length, 0);
+    await orch.stop();
+  } finally {
+    clearInterval(keepAlive);
+  }
 });
 
 test("提问：下发问题、回答回传、取消、运行时取消、非法回答被拒", async () => {

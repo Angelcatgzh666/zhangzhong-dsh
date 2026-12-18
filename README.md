@@ -1,5 +1,7 @@
 # 掌中DSH（DSH Mobile）
 
+[![CI](https://github.com/Angelcatgzh666/zhangzhong-dsh/actions/workflows/ci.yml/badge.svg)](https://github.com/Angelcatgzh666/zhangzhong-dsh/actions/workflows/ci.yml)
+
 把 Android 手机变成长期在线电脑上 **DeepSeek Harness（DSH）** 的远程控制端：离开电脑后，仍然可以在同一条会话里续聊、审批工具调用、回答模型提问、拍照上传图片，并接收完成通知。
 
 > 不修改 DSH 本体，不需要给 DSH 安装插件；PC 桥直接托管 `dsh --profile sdk` 无头运行时，通过 JSON-RPC 驱动原生会话。
@@ -8,8 +10,8 @@
 
 ## 下载安装
 
-- 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 下载 `dsh-remote-0.3.0-debug.apk`（当前为 debug 签名测试构建，Android 8.0+；首次安装需允许“安装未知应用”）。
-- 校验：`SHA-256 = 234109BADB0C145BF98BEA5A2842F12B666815DB4F279F87D238F82F23B9D165`
+- 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 下载 `dsh-remote-0.4.0-release.apk`（v0.4.0 起为正式签名 Release 构建，Android 8.0+；首次安装需允许“安装未知应用”）。
+- 校验：`SHA-256 = 6d7d83ab06e04df7442b4fa09469a59577e810a1e76094b224caaa721e3f9419`
 - 源码构建：见下方“构建 Android App”；仓库不把 APK 提交进 Git 历史，发行包通过 Releases 分发。
 
 ## 功能
@@ -21,6 +23,11 @@
 - **主动通知**：任务完成、待审批、待回答、余额不足时推送通知；通知栏默认隐藏正文，支持免打扰和按会话静音。
 - **会话与工作区管理**：搜索、重命名、置顶、静音、删除、多工作区筛选、停止当前轮次。
 - **额度与用量**：展示 DeepSeek 账户余额/累计消费、本机日志聚合的 Token 用量（今日/7 天/30 天/全部、按会话/按模型），以及审批审计日志。
+- **高危命令分层识别**：只读白名单 / 归一化与编码解码递归 / 规则族 / 审计与确认四层；高危操作禁止会话级放行，默认逐次人工确认（锁屏设备需通过锁屏确认），审计记录规则 ID 与命令 SHA-256。
+- **权限模式面板（只收紧）**：聊天页显示当前权限并可从手机端收紧到只读；`workspace-write` / `danger-full-access` 不放宽，未知状态仅允许先收紧到只读。
+- **端到端加密**：v0.4.0 起 App 与 PC 桥使用 ECDH P-256 + HKDF-SHA256 + AES-256-GCM；Relay 只转发密文，离线队列只保存密文。
+- **多电脑档案**：一台手机可保存多台电脑的配对档案并切换；当前 Relay 通道仍为单设备模型。
+- **自适应屏幕**：使用 `BoxWithConstraints` 适配窄屏/宽屏/横屏，窄屏输入栏自动拆行，宽屏限制内容宽度并居中。
 - **安全默认值**：8 位一次性配对码、设备令牌存 AndroidKeyStore（AES-GCM）、传输仅 HTTPS/WSS、Token 失败不回退明文、锁屏确认后才允许敏感操作。
 
 ## 架构
@@ -93,9 +100,17 @@ node cli.mjs pair --ttl 300
 cd 源码\app
 .\gradlew.bat assembleDebug
 # 产物：app\build\outputs\apk\debug\app-debug.apk
+
+# 正式签名的 Release 构建（需要先准备自己的 keystore）
+$env:DSH_RELEASE_KEYSTORE = "C:\path\to\release.jks"
+$env:DSH_RELEASE_KEYSTORE_PASSWORD = "<keystore 密码>"
+$env:DSH_RELEASE_KEY_ALIAS = "<alias>"
+$env:DSH_RELEASE_KEY_PASSWORD = "<key 密码>"
+.\gradlew.bat assembleRelease
+# 产物：app\build\outputs\apk\release\app-release.apk
 ```
 
-需要 JDK 17 与 Android SDK 35。仓库不把构建产物提交进 Git 历史，预构建 APK 通过 GitHub Releases 发布；如需正式分发，请使用自己的签名密钥。
+需要 JDK 17+ 与 Android SDK 35。仓库不把构建产物提交进 Git 历史，预构建 APK 通过 GitHub Releases 发布；release 签名文件、密码和本地 `签名/` 目录已被 `.gitignore` 排除，请不要提交。推 `v*` 标签会触发 `.github/workflows/release.yml`，从仓库 Secrets 读取 `RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 自动构建并上传 Release。
 
 ### 5. 开始使用
 
@@ -125,10 +140,10 @@ cd 源码\app
 ## 测试
 
 ```powershell
-# PC 桥：17 项单元 / 安全 / 并发回归
-node --test 源码\bridge\test\orchestrator.test.mjs 源码\bridge\test\store-registry.test.mjs 源码\bridge\test\features.test.mjs 源码\bridge\test\security.test.mjs
+# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E 回归（59 项）
+node --test --test-concurrency=1 源码\bridge\test\*.test.mjs
 
-# Relay：本地安全与性能压测（14 项，使用临时端口与临时数据目录）
+# Relay：本地安全与性能压测（使用临时端口与临时数据目录）
 python 源码\relay\audit_relay.py
 ```
 
@@ -138,6 +153,7 @@ python 源码\relay\audit_relay.py
 - [使用说明](docs/usage.md)
 - [连接方式备选指南](docs/connections.md)
 - [安全与性能审计（v0.3.0）](docs/security-audit.md)
+- [v0.4.0 变更记录](CHANGELOG.md)
 - [路线图与已知限制](docs/roadmap.md)
 
 ## 安全与已知限制
@@ -146,11 +162,12 @@ python 源码\relay\audit_relay.py
 
 当前已知限制（详见 [docs/roadmap.md](docs/roadmap.md)）：
 
-- 高危命令识别仍以规则匹配为主，P10-4 计划升级为归一化 + 编码解码递归 + 规则族 + 二次确认词的分层判定。
-- 权限模式以桌面端设置为准；P10-5 计划在 App 内只做「展示 + 收紧」，不提供一键完全权限。
-- 多分辨率适配仅做了基础响应式，P10-6 计划补齐 `WindowSizeClass`、双栏、字体缩放与横竖屏系统化回归。
-- 仅支持单设备同时在线、仅支持图片上传；端到端加密、扫码配对、局域网直连、P2P 打洞尚未实现。
-- 传输由 Relay 终止 TLS，Relay 运维者理论上可见消息元数据与部分内容，请使用自己信任的 Relay。
+- 手机端权限面板只收紧不放宽：`workspace-write` / `danger-full-access` 仍需在桌面端切换；未知权限状态只允许先收紧到 `read-only`。
+- 多电脑为“手机保存多台电脑档案并切换”，Relay 仍为单桥单设备通道，尚不支持多台电脑同时在线。
+- 仅支持图片上传（最多 4 张）；文件类上传、扫码配对、局域网直连、P2P 打洞、系统级推送尚未实现。
+- E2E 加密需要 App、PC 桥、Relay 均为 0.4.0+；与旧版 Relay 配对时保留无公钥兼容路径（明文由 TLS 保护），建议三端同步升级。
+- 自适应布局已覆盖窄屏/宽屏/横屏的响应式约束，但尚未在全部真机分辨率与 1.3–1.5 倍字体下逐一截图回归。
+- 关闭 DSH 桌面端窗口/托盘不会停止遥控（桥托管独立无头运行时，属预期行为）；完整关闭需同时结束桥进程并停用看门狗。
 
 ## 贡献
 

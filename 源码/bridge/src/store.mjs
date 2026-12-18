@@ -123,6 +123,49 @@ export function findSessionFile(sessionId) {
   return null;
 }
 
+const PERMISSION_PRESETS = new Set(["read-only", "workspace-write", "danger-full-access", "auto"]);
+
+/**
+ * 从会话日志折叠权限事实（permission/preset、sandbox/mode、approval/policy）。
+ * 这是只读查询；不修改会话文件，也不向运行时发送任何命令。
+ */
+export function getSessionPermissions(sessionId) {
+  const item = findSessionFile(sessionId);
+  if (!item) return { sessionId, current: null, preset: null, sandbox: null, approval: null, known: false, updatedAt: null };
+  let events = [];
+  try {
+    const buf = fs.readFileSync(item.file);
+    events = parseEvents(decodeZstdFrames(buf));
+  } catch {
+    return { sessionId, current: null, preset: null, sandbox: null, approval: null, known: false, updatedAt: item.mtimeMs };
+  }
+  let preset = null;
+  let sandbox = null;
+  let approval = null;
+  for (const ev of events) {
+    if (!ev || typeof ev !== "object") continue;
+    if (ev.type === "permission/preset" && typeof ev.data?.preset === "string") preset = ev.data.preset;
+    else if (ev.type === "sandbox/mode" && typeof ev.data?.mode === "string") sandbox = ev.data.mode;
+    else if (ev.type === "approval/policy" && typeof ev.data?.policy === "string") approval = ev.data.policy;
+  }
+  let current = null;
+  if (sandbox === "read-only") current = "read-only";
+  else if (sandbox === "workspace-write") current = "workspace-write";
+  else if (sandbox === "danger-full-access") current = approval === "ask" ? "auto" : "danger-full-access";
+  else if (sandbox) current = "custom";
+  else if (preset && PERMISSION_PRESETS.has(preset)) current = preset;
+  else if (preset) current = "custom";
+  return {
+    sessionId,
+    current,
+    preset,
+    sandbox,
+    approval,
+    known: current !== null,
+    updatedAt: item.mtimeMs,
+  };
+}
+
 // 列表摘要缓存：文件未变（大小+mtime）时不重复解压。只存摘要，不留事件原文。
 const summaryCache = new Map();
 

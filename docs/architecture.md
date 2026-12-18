@@ -30,14 +30,15 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
 - Kotlin 2.0 + Jetpack Compose，minSdk 26 / targetSdk 35，包名 `com.dshremote.app`。
 - 页面：配对页、会话列表、聊天页、额度与用量页、设置。
 - 前台服务 `LinkService` 保持 WebSocket 连接；收到审批/提问/完成事件时发通知。
-- 设备令牌存 AndroidKeyStore（AES-GCM）；Keystore 异常时拒绝保存，不回退明文。禁用明文 HTTP（`usesCleartextTraffic=false`）。
-- 不内置任何服务器地址：中转地址由用户在配对页输入。
+- 设备令牌与 E2E 私钥存 AndroidKeyStore（AES-GCM）；Keystore 异常时拒绝保存，不回退明文。禁用明文 HTTP（`usesCleartextTraffic=false`）。
+- 不内置任何服务器地址：中转地址由用户在配对页输入；可保存多台电脑档案并切换。
+- 0.4.0 起与 PC 桥做端到端加密（ECDH P-256 + HKDF-SHA256 + AES-256-GCM），应用层只收发密文信封。
 
 ### 2.2 PC Bridge（`源码/bridge`）
 
 - Node.js ESM，零第三方运行时依赖；通过 `child_process.spawn` 启动并托管 `dsh --profile sdk`。
 - 对下通过 JSON-RPC 驱动原生会话：`initialize`、创建/恢复会话、发送用户消息、接收工具调用与审批/提问事件、提交审批与回答。
-- `runtime.mjs` 管理运行时生命周期；`orchestrator.mjs` 维护会话投影、待审批/提问状态、超时自动结算；`store.mjs` 读写 `~/.dsh/storages/workspace.json` 与配对状态；`audit.mjs` 写审批审计日志；`account.mjs`/`usage.mjs` 汇总余额与 Token 用量。
+- `runtime.mjs` 管理运行时生命周期；`orchestrator.mjs` 维护会话投影、待审批/提问状态、超时自动结算；`store.mjs` 读写 `~/.dsh/storages/workspace.json` 与配对状态；`audit.mjs` 写审批审计日志；`account.mjs`/`usage.mjs` 汇总余额与 Token 用量；`risk.mjs` 对高危命令分层分类；`e2e.mjs` 负责与 App 的端到端加密。
 - 会话可见性与桌面端一致：只显示 `workspace.json` 中已登记且未归档的会话；桥新建会话会自动登记到最前。
 - 桥不开放监听端口，只作为客户端连接 Relay。
 
@@ -51,7 +52,7 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
   - `POST /pair`：校验 8 位一次性配对码，颁发 `deviceToken`；
   - `POST /unpair`：需 `bridgeToken`，吊销设备并断开连接；
   - `GET /api/dsh-relay/v1/ws`：WebSocket，首帧按 `role: bridge | device` 鉴权。
-- 安全：配对按真实 IP + 全局双桶限速，连续失败锁定；WS 单 IP 与全局连接数上限；默认拒绝浏览器 Origin；离线队列不保存消息标题与正文。
+- 安全：配对按真实 IP + 全局双桶限速，连续失败锁定；WS 单 IP 与全局连接数上限；默认拒绝浏览器 Origin；离线队列不保存消息标题与正文；0.4.0 起只转发与排队 E2E 密文，配对与鉴权时交换双方公钥。
 - 反向代理：`DSH_RELAY_TRUSTED_PROXIES`（CIDR 白名单）控制是否采信 `X-Real-IP` / `X-Forwarded-For`，防止直连伪造头绕过限速。
 - 部署：Docker Compose + Caddy 模板，或 systemd + Nginx 模板。数据目录保存 `state.json`（token 哈希、配对码哈希、离线队列）与日志，不保存会话正文。
 
@@ -64,9 +65,11 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
 ## 3. 通信协议
 
 - 信封：JSON over WebSocket；每条消息含 `type` 与 `requestId`（需要应答时）。
-- 设备 → 桥：`listSessions`、`getTranscript`、`sendMessage`、`answerApproval`、`answerQuestion`、`createSession`、`stopTurn`、`renameSession`、`pinSession`、`deleteSession`、`muteSession`、`getUsage`、`getAccount`、`getApprovalAudit` 等。
-- 桥 → 设备：事件推送（新消息、运行状态、审批/提问、会话列表变化、余额不足等）与请求应答。
-- 审批：默认 120 秒超时自动拒绝；提问默认 180 秒超时自动取消。高危工具调用返回 `HIGH_RISK_CONFIRM` 且禁止会话放行；非只读工具不允许「本会话同类允许」。
+- 设备 → 桥：`listSessions`、`getTranscript`、`sendMessage`、`answerApproval`、`answerQuestion`、`createSession`、`stopTurn`、`renameSession`、`pinSession`、`deleteSession`、`muteSession`、`getUsage`、`getAccount`、`getApprovalAudit`、`getPermissionState`、`setPermissionPreset` 等。
+- 桥 → 设备：事件推送（新消息、运行状态、审批/提问、权限变化、会话列表变化、余额不足等）与请求应答。
+- 审批：默认 120 秒超时自动拒绝；提问默认 180 秒超时自动取消。高危命令由 `risk.mjs` 分层分类，命中返回 `HIGH_RISK_CONFIRM` 且禁止会话放行；非只读工具不允许「本会话同类允许」。
+- 权限：枚举只允许收紧到 `read-only`；`workspace-write` / `danger-full-access` 与未知状态走拒绝或只收紧策略，服务端校验枚举，禁止 App 拼 `/permission` 原始文本。
+- E2E：外层 `{type:"enc", id, box}`，`box = nonce(12) || ciphertext || tag(16)`；密钥由 ECDH P-256 + HKDF-SHA256 派生。
 
 ## 4. 配对与凭据
 
@@ -77,7 +80,7 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
 
 ## 5. 安全边界
 
-- 仅 HTTPS/WSS；App 禁用明文流量；PC 无入站端口。
-- 工具调用默认逐次人工确认；审批与高危提示写审计日志（`~/.dsh-mobile/audit.jsonl`，仅当前用户可读写）。
+- 仅 HTTPS/WSS；App 禁用明文流量；PC 无入站端口；0.4.0+ 再叠加 App↔PC 端到端加密，Relay 只承载密文。
+- 工具调用默认逐次人工确认；高危命令分层识别异常时 fail-closed；审批与高危提示写审计日志（`~/.dsh-mobile/audit.jsonl`，仅当前用户可读写）。
 - App 不读取或保存 DeepSeek 平台账号密码；余额查询由桥在电脑端完成，平台 token 只在桥进程内存中使用，不返回手机。
 - 详见 [SECURITY.md](../SECURITY.md) 与 [安全与性能审计](security-audit.md)。

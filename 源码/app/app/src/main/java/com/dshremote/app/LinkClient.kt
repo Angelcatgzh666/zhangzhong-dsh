@@ -37,6 +37,7 @@ data class LinkState(
     val runtime: String = "",
     val deviceName: String = "",
     val lastError: String? = null,
+    val e2e: Boolean = false,
 )
 
 sealed class LinkIncoming {
@@ -73,8 +74,23 @@ object LinkClient {
 
     private var loopJob: Job? = null
 
+    // 端到端加密状态（配置在 start / 重连时从 Prefs 刷新）
+    private var appCtx: Context? = null
+    @Volatile private var e2ePrivate: String? = null
+    @Volatile private var e2ePublic: String? = null
+    @Volatile private var e2ePeer: String? = null
+    @Volatile private var e2eSession: E2e.Session? = null
+
+    private fun applyE2eConfig(cfg: LinkConfig) {
+        e2ePrivate = cfg.e2ePrivateKey
+        e2ePublic = cfg.e2ePublicKey
+        e2ePeer = cfg.e2ePeerPublicKey
+        e2eSession = E2e.createSession(e2ePrivate, e2ePeer)
+    }
+
     fun start(ctx: Context) {
         val app = ctx.applicationContext
+        appCtx = app
         val cfg = Prefs.load(app)
         if (cfg == null) {
             state.value = LinkState(paired = false)
@@ -84,8 +100,9 @@ object LinkClient {
             state.value = state.value.copy(paired = true, deviceName = cfg.deviceName)
             return
         }
+        applyE2eConfig(cfg)
         running = true
-        state.value = LinkState(paired = true, deviceName = cfg.deviceName, lastError = null)
+        state.value = LinkState(paired = true, deviceName = cfg.deviceName, lastError = null, e2e = e2eSession != null)
         loopJob = scope.launch { runLoop(app) }
     }
 
@@ -104,7 +121,8 @@ object LinkClient {
         } catch (_: Exception) {
         }
         failAll("连接已断开")
-        state.value = state.value.copy(connected = false, bridgeOnline = false)
+        e2eSession = null
+        state.value = state.value.copy(connected = false, bridgeOnline = false, e2e = false)
     }
 
     private fun backoffMs(attempt: Int): Long {
@@ -131,9 +149,10 @@ object LinkClient {
         while (currentCoroutineContext().isActive && running) {
             val cfg = Prefs.load(app)
             if (cfg == null) {
-                state.value = state.value.copy(paired = false, connected = false, bridgeOnline = false)
+                state.value = state.value.copy(paired = false, connected = false, bridgeOnline = false, e2e = false)
                 break
             }
+            applyE2eConfig(cfg)
             val opened = CompletableDeferred<Boolean>()
             val closed = CompletableDeferred<Unit>()
             val listener = object : WebSocketListener() {
@@ -144,6 +163,7 @@ object LinkClient {
                         .put("role", "device")
                         .put("token", cfg.token)
                         .put("name", "Android-" + Build.MODEL)
+                    e2ePublic?.let { auth.put("publicKey", it) }
                     sendRaw(webSocket, auth)
                 }
 
@@ -203,11 +223,19 @@ object LinkClient {
         }
         when (msg.optString("type")) {
             "auth.ok" -> {
-                android.util.Log.d("DshRemote", "auth.ok bridgeOnline=${msg.optBoolean("bridgeOnline", false)}")
+                val peerKey = msg.optString("peerPublicKey", "")
+                if (E2e.isValidPublicKey(peerKey)) {
+                    e2ePeer = peerKey
+                    appCtx?.let { Prefs.savePeerPublicKey(it, peerKey) }
+                    e2eSession = E2e.createSession(e2ePrivate, peerKey)
+                }
+                val active = e2eSession != null
+                android.util.Log.d("DshRemote", "auth.ok bridgeOnline=${msg.optBoolean("bridgeOnline", false)} e2e=$active")
                 state.value = state.value.copy(
                     connected = true,
                     bridgeOnline = msg.optBoolean("bridgeOnline", false),
                     lastError = null,
+                    e2e = active,
                 )
                 opened.complete(true)
             }
@@ -222,6 +250,15 @@ object LinkClient {
                 try {
                     webSocket.close(4001, "auth error")
                 } catch (_: Exception) {
+                }
+            }
+            "enc" -> {
+                val box = msg.optString("box", "")
+                val inner = e2eSession?.decrypt(box)
+                if (inner != null) {
+                    handleMessage(webSocket, inner.toString(), opened)
+                } else {
+                    android.util.Log.w("DshRemote", "e2e decrypt failed or no session")
                 }
             }
             "res" -> {
@@ -255,12 +292,23 @@ object LinkClient {
         val id = "c-" + (++reqSeq)
         val deferred = CompletableDeferred<JSONObject>()
         pending[id] = deferred
-        val payload = JSONObject()
+        val inner = JSONObject()
             .put("v", 1)
             .put("type", "req")
             .put("id", id)
             .put("method", method)
             .put("params", params)
+        val session = e2eSession
+        val payload = if (session != null) {
+            val box = session.encrypt(inner)
+            if (box == null) {
+                pending.remove(id)
+                throw LinkException("E2E_FAILED", "端到端加密失败，消息未发送")
+            }
+            JSONObject().put("v", 1).put("type", "enc").put("id", id).put("box", box)
+        } else {
+            inner
+        }
         if (!sendRaw(socket, payload)) {
             pending.remove(id)
             throw LinkException("SEND_FAILED", "发送失败：连接不可用")
@@ -282,8 +330,20 @@ object LinkClient {
         throw LinkException(err.optString("code", "ERROR"), err.optString("message", "请求失败"))
     }
 
+    /** 读取会话当前权限快照（只读日志折叠，不改动会话）。 */
+    suspend fun getPermissionState(sessionId: String): JSONObject =
+        request("getPermissionState", JSONObject().put("sessionId", sessionId), 20_000L)
+
+    /** 请求把会话收紧到更低权限预设；成功与否以桥回读结果为准。 */
+    suspend fun setPermissionPreset(sessionId: String, preset: String): JSONObject =
+        request(
+            "setPermissionPreset",
+            JSONObject().put("sessionId", sessionId).put("preset", preset),
+            30_000L,
+        )
+
     /** 用 6 位配对码换取 deviceToken（HTTPS POST /pair）。 */
-    suspend fun pairWithCode(httpBase: String, code: String, deviceName: String): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun pairWithCode(httpBase: String, code: String, deviceName: String, devicePublicKey: String? = null): JSONObject = withContext(Dispatchers.IO) {
         val base = httpBase.trim().trimEnd('/')
         val url = "$base/pair"
         val client = OkHttpClient.Builder()
@@ -293,6 +353,7 @@ object LinkClient {
         val body = JSONObject()
             .put("code", code.trim())
             .put("deviceName", deviceName.trim())
+            .apply { if (!devicePublicKey.isNullOrBlank()) put("devicePublicKey", devicePublicKey) }
             .toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder().url(url).post(body).build()

@@ -133,6 +133,14 @@ def ws_auth(port, role, token=TOKEN):
     return w
 
 
+def ws_auth_key(port, role, token, public_key, name="audit-pc"):
+    w = WS(port)
+    w.send(json.dumps({"type": "auth", "role": role, "token": token, "name": name, "publicKey": public_key}))
+    a = w.recv()
+    assert a.get("type") == "auth.ok", a
+    return w, a
+
+
 def rss_mb(pid):
     try:
         import ctypes
@@ -188,7 +196,7 @@ def main():
         # 2. status auth
         st1, b1 = http_req(port, "GET", API + "/status")
         st2, b2 = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
-        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.3.0",
+        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.4.0",
                f"noauth={st1} auth={st2} version={b2.get('version')}")
 
         # 3. WS Origin rejection
@@ -233,6 +241,58 @@ def main():
                            headers={"X-Real-IP": "203.0.113.9"})
         record("P7-7 8-digit pair works once", bool(ok_pair) and st2 == 410, f"first={st} second={st2}")
         ctl.close()
+
+        # 5a. P9-3 E2E: 公钥登记、pair 下发桥公钥、密文转发与离线密文队列
+        pub_bridge = base64.b64encode(b"\x30\x01" + b"\x00" * 88).decode()
+        pub_phone = base64.b64encode(b"\x30\x02" + b"\x01" * 88).decode()
+        code_e2e = "23456789"
+        ctl_e2e, aok_ctl = ws_auth_key(port, "bridge-ctl", TOKEN, pub_bridge, "e2e-pc")
+        ctl_e2e.send(json.dumps({"type": "ctrl", "op": "pair.register",
+                                 "codeHash": hashlib.sha256(code_e2e.encode()).hexdigest(), "expiresInSec": 30}))
+        ctl_e2e.recv()
+        st_e, b_e = http_req(port, "POST", API + "/pair",
+                             json.dumps({"code": code_e2e, "deviceName": "e2e-phone", "devicePublicKey": pub_phone}).encode(),
+                             headers={"X-Real-IP": "203.0.113.10"})
+        record("P9-3 pair returns E2E public keys",
+               st_e == 200 and b_e.get("bridgePublicKey") == pub_bridge and b_e.get("devicePublicKey") is None
+               and b_e.get("bridgeName") == "e2e-pc",
+               f"status={st_e} e2e={b_e.get('e2e')} bridgeName={b_e.get('bridgeName')}")
+        ctl_e2e.close()
+        dev_e, aok_dev = ws_auth_key(port, "device", b_e.get("deviceToken", ""), pub_phone, "e2e-phone")
+        record("P9-3 device auth gets bridge peer key",
+               aok_dev.get("e2e") is True and aok_dev.get("peerPublicKey") == pub_bridge,
+               f"e2e={aok_dev.get('e2e')} peer={bool(aok_dev.get('peerPublicKey'))}")
+        dev_e.close()
+        time.sleep(0.2)
+
+        # 无公钥的旧客户端不能降级接入已登记公钥的设备
+        w_legacy = WS(port)
+        w_legacy.send(json.dumps({"type": "auth", "role": "device", "token": b_e.get("deviceToken", ""), "name": "legacy"}))
+        legacy_err = w_legacy.recv()
+        w_legacy.close()
+        record("P9-3 device downgrade without key rejected",
+               legacy_err.get("type") == "auth.error" and legacy_err.get("code") == "KEY_REQUIRED",
+               f"reply={legacy_err.get('code') or legacy_err.get('type')}")
+
+        br_e, aok_br = ws_auth_key(port, "bridge", TOKEN, pub_bridge, "e2e-pc")
+        box_secret = "BOX-" + "A" * 92
+        br_e.send(json.dumps({"type": "enc", "queueable": True, "box": box_secret}))
+        time.sleep(0.3)
+        st_e2, _ = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
+        _, b_e2 = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
+        record("P9-3 relay queues only ciphertext when device offline",
+               b_e2.get("e2eBridgeKey") is True and b_e2.get("e2eDeviceKey") is True and b_e2.get("queued", 0) >= 1,
+               f"status={st_e2} queued={b_e2.get('queued')}")
+        dev_e2, aok_dev2 = ws_auth_key(port, "device", b_e.get("deviceToken", ""), pub_phone, "e2e-phone")
+        queued = dev_e2.recv()
+        if queued.get("type") == "presence":
+            queued = dev_e2.recv()
+        record("P9-3 offline ciphertext delivered on reconnect",
+               queued.get("type") == "enc" and queued.get("box") == box_secret,
+               f"type={queued.get('type')} same_box={queued.get('box') == box_secret}")
+        dev_e2.close()
+        br_e.close()
+        time.sleep(0.3)
 
         # 5b. P10-3 trusted proxy CIDR: only trust forwarding headers from configured proxies
         import importlib.util

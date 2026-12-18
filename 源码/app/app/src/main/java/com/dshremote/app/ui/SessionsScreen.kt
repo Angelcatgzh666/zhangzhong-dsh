@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dshremote.app.LinkClient
 import com.dshremote.app.Prefs
+import com.dshremote.app.ProfileSummary
 import com.dshremote.app.Projection
 import com.dshremote.app.SessionInfo
 import com.dshremote.app.WorkspaceInfo
@@ -58,6 +60,7 @@ import org.json.JSONObject
 fun SessionsScreen(
     onOpenChat: (String?, String, String?) -> Unit,
     onOpenAccount: () -> Unit,
+    onAddPc: () -> Unit,
     onUnpair: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -67,6 +70,7 @@ fun SessionsScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var profiles by remember { mutableStateOf<List<ProfileSummary>>(emptyList()) }
     var loadedOnce by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedWorkspaceId by remember { mutableStateOf<String?>(null) }
@@ -107,6 +111,9 @@ fun SessionsScreen(
     LaunchedEffect(link.connected) {
         if (link.connected) refresh()
     }
+    LaunchedEffect(showSettings, link.connected) {
+        if (showSettings) profiles = Prefs.profiles(ctx)
+    }
 
     val runtimeLabel = when (link.runtime) {
         "ready" -> "运行时就绪"
@@ -117,7 +124,7 @@ fun SessionsScreen(
     }
     val statusText = when {
         !link.paired -> "未配对"
-        link.connected && link.bridgeOnline -> listOf("已连接", "电脑桥在线", runtimeLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+        link.connected && link.bridgeOnline -> listOf("已连接", "电脑桥在线", if (link.e2e) "端到端加密" else "未加密（旧版桥）", runtimeLabel).filter { it.isNotEmpty() }.joinToString(" · ")
         link.connected -> "已连接 · 电脑桥离线" + if (link.runtime.isNotEmpty()) "（运行时 ${link.runtime}）" else ""
         else -> link.lastError ?: "连接中…"
     }
@@ -370,10 +377,75 @@ fun SessionsScreen(
             onDismissRequest = { showSettings = false },
             title = { Text("连接设置") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    val currentProfile = Prefs.load(ctx)
+                    Text(
+                        "已绑定电脑（${profiles.size}）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    profiles.forEach { p ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        p.name + if (p.active) "（当前）" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (p.active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        p.httpBase,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (!p.active) {
+                                    TextButton(onClick = {
+                                        if (Prefs.switchProfile(ctx, p.id)) {
+                                            showSettings = false
+                                            LinkClient.stop()
+                                            LinkClient.start(ctx)
+                                        }
+                                    }) { Text("切换") }
+                                } else {
+                                    TextButton(onClick = {
+                                        Prefs.removeProfile(ctx, p.id)
+                                        if (Prefs.load(ctx) == null) {
+                                            showSettings = false
+                                            onUnpair()
+                                        } else {
+                                            showSettings = false
+                                            LinkClient.stop()
+                                            LinkClient.start(ctx)
+                                        }
+                                    }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showSettings = false
+                            onAddPc()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("+ 添加另一台电脑") }
                     Text("设备名：${link.deviceName.ifEmpty { "未配对" }}", style = MaterialTheme.typography.bodySmall)
                     Text("状态：$statusText", style = MaterialTheme.typography.bodySmall)
-                    Text("中转：${Prefs.load(ctx)?.wsUrl ?: Prefs.DEFAULT_HTTP_BASE}", style = MaterialTheme.typography.bodySmall)
+                    Text("中转：${currentProfile?.wsUrl ?: Prefs.DEFAULT_HTTP_BASE}", style = MaterialTheme.typography.bodySmall)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text("免打扰时段（22:00–08:00）", style = MaterialTheme.typography.bodySmall)
@@ -385,14 +457,14 @@ fun SessionsScreen(
                         })
                     }
                     Text("低余额提醒：桥每 30 分钟查一次余额，低于阈值（默认 ¥5）推一条通知，6 小时内不重复。会话通知可在会话卡「⋯」里单独静音。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("重新配对会清除本机保存的设备令牌并断开连接，需要电脑端重新执行 `node cli.mjs pair`。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("解除全部配对会清除本机保存的所有电脑令牌并断开连接，需要电脑端重新执行 `node cli.mjs pair`。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     showSettings = false
                     onUnpair()
-                }) { Text("重新配对", color = MaterialTheme.colorScheme.error) }
+                }) { Text("解除全部配对", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showSettings = false }) { Text("关闭") }

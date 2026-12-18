@@ -17,7 +17,12 @@ import {
 import { fetchAccountOverview, cnyBalance } from "./account.mjs";
 import { getUsageStats, USAGE_RANGES } from "./usage.mjs";
 import { DEFAULT_WORKSPACE_DIR } from "./paths.mjs";
-import { appendAudit, readAudit, isHighRiskApproval, isSessionAllowable } from "./audit.mjs";
+import { appendAudit, readAudit, isSessionAllowable } from "./audit.mjs";
+import { classifyApprovalRisk } from "./risk.mjs";
+import { getSessionPermissions } from "./store.mjs";
+
+const PERMISSION_RANK = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, auto: 2 };
+const PERMISSION_TARGETS = new Set(["read-only", "workspace-write"]);
 import {
   BRIDGE_VERSION,
   DSH_VERSION_TARGET,
@@ -245,6 +250,9 @@ export class Orchestrator extends EventEmitter {
         outcome: "cancelled",
         by,
         highRisk: entry.meta.highRisk,
+        ruleIds: entry.meta.ruleIds,
+        commandHash: entry.meta.commandHash,
+        capability: entry.meta.capability,
       });
       this._emitEvent("approval.resolved", {
         requestId,
@@ -472,6 +480,8 @@ export class Orchestrator extends EventEmitter {
     } else if (event.type === "turn/end") {
       const kind = event.data?.reason?.kind || "unknown";
       this.lastTurnEnd.set(sessionId, { kind, ts: Date.now() });
+    } else if (event.type === "permission/preset" || event.type === "sandbox/mode" || event.type === "approval/policy") {
+      this._emitEvent("permission.state", this._permissionSnapshot(sessionId));
     }
     this._emitEvent("session.event", { sessionId, event });
   }
@@ -514,7 +524,8 @@ export class Orchestrator extends EventEmitter {
       const createdAt = Date.now();
       const details = approvalDetails(p);
       const toolName = String(p?.toolName || "未知工具");
-      const highRisk = isHighRiskApproval(toolName, details);
+      const risk = classifyApprovalRisk(toolName, details);
+      const highRisk = risk.highRisk;
       const sessionAllowable = isSessionAllowable(toolName, highRisk);
       const meta = {
         requestId,
@@ -524,6 +535,10 @@ export class Orchestrator extends EventEmitter {
         reason: String(p?.reason || ""),
         details,
         highRisk,
+        ruleIds: risk.ruleIds,
+        commandHash: risk.commandHash,
+        riskReason: risk.reason,
+        capability: risk.capability,
         sessionAllowable,
         createdAt,
         expiresAt: createdAt + timeoutMs,
@@ -544,6 +559,9 @@ export class Orchestrator extends EventEmitter {
           outcome: "allowed-once",
           by: "session-policy",
           highRisk: false,
+          ruleIds: risk.ruleIds,
+          commandHash: risk.commandHash,
+          capability: risk.capability,
         });
         resolve({ outcome: "allowed-once" });
         return;
@@ -557,6 +575,9 @@ export class Orchestrator extends EventEmitter {
         outcome: "pending",
         by: "runtime",
         highRisk,
+        ruleIds: risk.ruleIds,
+        commandHash: risk.commandHash,
+        capability: risk.capability,
       });
       const timer = setTimeout(() => {
         if (!this.pendingApprovals.has(requestId)) return;
@@ -571,6 +592,9 @@ export class Orchestrator extends EventEmitter {
           outcome: "rejected",
           by: "timeout",
           highRisk,
+          ruleIds: meta.ruleIds,
+          commandHash: meta.commandHash,
+          capability: meta.capability,
         });
         this._emitEvent("approval.resolved", {
           requestId,
@@ -746,6 +770,10 @@ export class Orchestrator extends EventEmitter {
       }
       case "deleteSession":
         return this._deleteSession(params);
+      case "getPermissionState":
+        return this._getPermissionState(params);
+      case "setPermissionPreset":
+        return this._setPermissionPreset(params);
       case "getAccountOverview":
         return this._getAccountOverview(params);
       case "getUsageStats":
@@ -784,6 +812,106 @@ export class Orchestrator extends EventEmitter {
     } catch (e) {
       throw new BridgeError("DELETE_FAILED", String(e?.message || e));
     }
+  }
+
+  _permissionSnapshot(sessionId) {
+    const state = getSessionPermissions(sessionId);
+    const rank = state.current ? PERMISSION_RANK[state.current] : undefined;
+    const options = [...PERMISSION_TARGETS].map((name) => {
+      let canApply = false;
+      let hint = "";
+      if (rank === undefined) {
+        canApply = name === "read-only";
+        hint = canApply ? "当前状态未知，仅允许先收紧到只读" : "当前状态未知，不能放宽";
+      } else {
+        canApply = PERMISSION_RANK[name] < rank;
+        hint = canApply ? "可远程收紧" : "远程只收紧，不放宽；如需放宽请在电脑端 DSH 操作";
+      }
+      return { name, canApply, hint };
+    });
+    return {
+      sessionId,
+      current: state.known ? state.current : "unknown",
+      known: state.known,
+      preset: state.preset,
+      sandbox: state.sandbox,
+      approval: state.approval,
+      updatedAt: state.updatedAt,
+      options,
+      tightenOnly: true,
+    };
+  }
+
+  _getPermissionState(params) {
+    const sid = params.sessionId;
+    if (typeof sid !== "string" || !sid) throw new BridgeError("INVALID_PARAM", "缺少 sessionId");
+    return this._permissionSnapshot(sid);
+  }
+
+  async _setPermissionPreset(params) {
+    const sid = params.sessionId;
+    if (typeof sid !== "string" || !sid) throw new BridgeError("INVALID_PARAM", "缺少 sessionId");
+    const target = params.preset;
+    if (typeof target !== "string" || !PERMISSION_TARGETS.has(target)) {
+      throw new BridgeError("INVALID_PARAM", "preset 只允许 read-only 或 workspace-write");
+    }
+    if (this.sessionStatus.get(sid) === "running") {
+      throw new BridgeError("BUSY", "会话正在运行，请先停止或等待本轮结束再调整权限");
+    }
+    for (const entry of this.pendingApprovals.values()) {
+      if (entry.meta.sessionId === sid) throw new BridgeError("BUSY", "该会话有待处理的审批，暂不能调整权限");
+    }
+    const before = this._permissionSnapshot(sid);
+    const beforeRank = before.current === "unknown" ? undefined : PERMISSION_RANK[before.current];
+    const targetRank = PERMISSION_RANK[target];
+    if (beforeRank === undefined) {
+      if (target !== "read-only") {
+        throw new BridgeError("PERMISSION_NOT_TIGHTENING", "当前权限状态未知，远程只能收紧到只读；放宽请在电脑端 DSH 操作");
+      }
+    } else if (targetRank >= beforeRank) {
+      throw new BridgeError("PERMISSION_NOT_TIGHTENING", `当前为 ${before.current}，远程只能收紧到更低权限，不能放宽或保持不变`);
+    }
+    await this._ensureRuntime();
+    try {
+      await this.rt.resume(sid);
+    } catch (err) {
+      throw new BridgeError("RESUME_FAILED", `接管会话失败: ${err?.message || err}`);
+    }
+    let receipt;
+    try {
+      receipt = await this.rt.query(sid, [{ type: "text", text: `/permission ${target}` }]);
+    } catch (err) {
+      throw new BridgeError("PERMISSION_SWITCH_FAILED", `切换权限失败: ${err?.message || err}`);
+    }
+    let after = this._permissionSnapshot(sid);
+    for (let i = 0; i < 20; i++) {
+      if (after.current === target || after.sandbox === target) break;
+      await new Promise((r) => setTimeout(r, 100));
+      after = this._permissionSnapshot(sid);
+    }
+    const confirmed = after.current === target || after.sandbox === target;
+    this._audit({
+      requestId: `p-${Date.now()}`,
+      sessionId: sid,
+      action: "permission_switch",
+      toolName: "permission-preset",
+      details: `${before.current} -> ${target}`,
+      outcome: confirmed ? "confirmed" : "unconfirmed",
+      by: "phone",
+      highRisk: false,
+      ruleIds: ["permission.tighten"],
+      commandHash: "",
+      capability: "control",
+    });
+    if (!confirmed) {
+      throw new BridgeError(
+        "PERMISSION_SWITCH_UNCONFIRMED",
+        `命令已提交但未能确认生效，当前显示 ${after.current || "未知"}；请以电脑端 DSH 状态为准`,
+      );
+    }
+    this._emitEvent("permission.state", after);
+    this.log(`[权限] ${sid} ${before.current} -> ${target} 已确认`);
+    return { ...after, requested: target, confirmed: true, receipt: receipt ?? null };
   }
 
   async _sendPrompt(params) {
@@ -869,6 +997,9 @@ export class Orchestrator extends EventEmitter {
       outcome: outcome === "allowed-session" ? "allowed-once" : outcome,
       by: "phone",
       highRisk: entry.meta.highRisk,
+      ruleIds: entry.meta.ruleIds,
+      commandHash: entry.meta.commandHash,
+      capability: entry.meta.capability,
     });
     if (outcome === "allowed-session") {
       const sid = entry.meta.sessionId;

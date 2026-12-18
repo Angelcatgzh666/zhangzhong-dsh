@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { Orchestrator } from "./orchestrator.mjs";
 import { RelayClient } from "./transport.mjs";
+import { loadOrCreateIdentity, loadPeerKey, savePeerKey } from "./e2e.mjs";
 
 export function sha256Hex(text) {
   return crypto.createHash("sha256").update(String(text), "utf8").digest("hex");
@@ -27,18 +28,32 @@ export async function startBridge(cfg, { logger = () => {} } = {}) {
     lowBalanceCny: cfg.lowBalanceCny,
     logger,
   });
+  const e2eIdentity = loadOrCreateIdentity();
   const transport = new RelayClient({
     url: cfg.relayUrl,
     role: "bridge",
     token: cfg.bridgeToken,
     name: os.hostname(),
     logger,
+    e2eIdentity,
+    peerPublicKey: loadPeerKey(),
+    onPeerKey: (key) => {
+      try {
+        savePeerKey(key);
+        logger("[e2e] 已保存手机端公钥，后续消息启用端到端加密");
+      } catch (err) {
+        logger(`[e2e] 保存手机端公钥失败: ${err?.message || err}`);
+      }
+    },
   });
   orchestrator.on("event", (name, data) => {
     transport.send({ type: "evt", event: name, data });
   });
   transport.onRequest((method, params) => orchestrator.handleRequest(method, params));
-  transport.on("ctrl", (msg) => logger(`[relay] ctrl ${JSON.stringify(msg).slice(0, 200)}`));
+  transport.on("ctrl", (msg) => {
+    if (msg?.op === "pair.ok" && msg.devicePublicKey) transport.setPeerPublicKey(msg.devicePublicKey);
+    logger(`[relay] ctrl ${JSON.stringify({ ...msg, devicePublicKey: msg?.devicePublicKey ? "[已省略]" : undefined }).slice(0, 200)}`);
+  });
   transport.on("presence", (msg) => logger(`[relay] 手机端${msg.online ? "在线" : "离线"}`));
 
   try {
@@ -81,6 +96,7 @@ export async function createPairingSession(cfg, { ttlSec = 300, logger = () => {
     token: cfg.bridgeToken,
     autoReconnect: true,
     logger,
+    e2eIdentity: loadOrCreateIdentity(),
   });
   const ctrlWaiters = new Map();
   let pairedResolve;

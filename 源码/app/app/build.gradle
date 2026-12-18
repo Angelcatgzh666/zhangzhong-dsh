@@ -4,6 +4,16 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
+def releaseStore = System.getenv('DSH_RELEASE_KEYSTORE')
+def releaseStorePassword = System.getenv('DSH_RELEASE_KEYSTORE_PASSWORD')
+def releaseKeyAlias = System.getenv('DSH_RELEASE_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('DSH_RELEASE_KEY_PASSWORD')
+def hasReleaseSigning = releaseStore && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def buildingRelease = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+if (buildingRelease && !hasReleaseSigning) {
+    throw new GradleException('Release 构建缺少正式签名环境变量：DSH_RELEASE_KEYSTORE / DSH_RELEASE_KEYSTORE_PASSWORD / DSH_RELEASE_KEY_ALIAS / DSH_RELEASE_KEY_PASSWORD')
+}
+
 android {
     namespace 'com.dshremote.app'
     compileSdk 35
@@ -12,14 +22,28 @@ android {
         applicationId 'com.dshremote.app'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '0.3.0'
+        versionCode 6
+        versionName '0.4.0'
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStore)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

@@ -19,7 +19,7 @@ jobs:
           node-version: 24
       - name: Run bridge test suite
         working-directory: 源码/bridge
-        run: node --test test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs
+        run: node --test --test-concurrency=1 test/*.test.mjs
 
   relay:
     name: Relay audit (Python)
@@ -32,3 +32,56 @@ jobs:
       - name: Run relay security and performance audit
         working-directory: 源码/relay
         run: python audit_relay.py
+
+  android:
+    name: Android debug build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build debug APK
+        working-directory: 源码/app
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --console=plain
+
+  privacy:
+    name: Privacy and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked text files for credentials and secret patterns
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          patterns = [
+              r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+              r"ghp_[A-Za-z0-9]{20,}",
+              r"github_pat_[A-Za-z0-9_]{20,}",
+              r"sk-[A-Za-z0-9]{20,}",
+              r"AKIA[0-9A-Z]{16}",
+          ]
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          bad = []
+          for raw in files:
+              if not raw:
+                  continue
+              path = raw.decode("utf-8")
+              if path.endswith((".jar", ".png", ".jpg", ".apk", ".jks", ".keystore")):
+                  continue
+              try:
+                  text = open(path, "r", encoding="utf-8", errors="ignore").read()
+              except OSError:
+                  continue
+              for pat in patterns:
+                  m = re.search(pat, text)
+                  if m:
+                      bad.append(f"{path}: matched {pat}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("privacy scan passed")
+          PY

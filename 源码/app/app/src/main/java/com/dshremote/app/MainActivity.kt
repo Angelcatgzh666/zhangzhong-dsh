@@ -26,7 +26,7 @@ import com.dshremote.app.ui.PairScreen
 import com.dshremote.app.ui.SessionsScreen
 
 sealed interface Screen {
-    data object Pair : Screen
+    data class Pair(val adding: Boolean = false) : Screen
     data object Sessions : Screen
     data object Account : Screen
     data class Chat(val sessionId: String?, val title: String, val workspaceId: String? = null) : Screen
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
 private fun AppRoot(deepLink: MutableState<String?>) {
     val ctx = LocalContext.current
     var screen by remember {
-        mutableStateOf<Screen>(if (Prefs.load(ctx) != null) Screen.Sessions else Screen.Pair)
+        mutableStateOf<Screen>(if (Prefs.load(ctx) != null) Screen.Sessions else Screen.Pair())
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -84,19 +84,23 @@ private fun AppRoot(deepLink: MutableState<String?>) {
     }
 
     when (val s = screen) {
-        Screen.Pair -> PairScreen(onPaired = {
-            LinkService.start(ctx)
-            screen = Screen.Sessions
-        })
+        is Screen.Pair -> PairScreen(
+            onPaired = {
+                LinkService.start(ctx)
+                screen = Screen.Sessions
+            },
+            onCancel = if (s.adding && Prefs.load(ctx) != null) ({ screen = Screen.Sessions }) else null,
+        )
 
         Screen.Sessions -> SessionsScreen(
             onOpenChat = { id, title, wsId -> screen = Screen.Chat(id, title, wsId) },
             onOpenAccount = { screen = Screen.Account },
+            onAddPc = { screen = Screen.Pair(adding = true) },
             onUnpair = {
                 LinkService.stop(ctx)
                 LinkClient.stop()
                 Prefs.clear(ctx)
-                screen = Screen.Pair
+                screen = Screen.Pair()
             },
         )
 

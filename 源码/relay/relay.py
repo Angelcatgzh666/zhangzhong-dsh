@@ -28,7 +28,7 @@ import sys
 import time
 import urllib.parse
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 API_PREFIX = "/api/dsh-relay/v1"
 WS_PATH = API_PREFIX + "/ws"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -65,9 +65,27 @@ def log(msg):
     sys.stdout.flush()
 
 
+def valid_public_key(text):
+    """校验 P-256 SPKI 公钥（base64 DER）：仅接受合法 base64 与 DER SEQUENCE 头。"""
+    if not isinstance(text, str) or not (40 <= len(text) <= 512):
+        return False
+    try:
+        raw = base64.b64decode(text.encode("ascii"), validate=True)
+    except Exception:
+        return False
+    if not (40 <= len(raw) <= 512) or raw[0] != 0x30:
+        return False
+    return base64.b64encode(raw).decode("ascii").rstrip("=") == text.rstrip("=")
+
+
 def sanitize_queue_envelope(env):
-    """离线队列只保留通知类别与会话 id，不落盘标题/正文等敏感文本。"""
+    """离线队列只保留通知类别与会话 id，不落盘标题/正文等敏感文本；密文信封仅存密文盒。"""
     if not isinstance(env, dict):
+        return None
+    if env.get("type") == "enc":
+        box = env.get("box")
+        if isinstance(box, str) and 40 <= len(box) <= MAX_WS_MESSAGE and env.get("queueable") is True:
+            return {"v": 1, "type": "enc", "queueable": True, "box": box}
         return None
     data = env.get("data") if isinstance(env.get("data"), dict) else {}
     kind = str(data.get("kind") or "notify")[:32]
@@ -180,11 +198,14 @@ class RelayState(object):
             return
         device = raw.get("device")
         if isinstance(device, dict) and device.get("tokenHash"):
+            pub = str(device.get("publicKey") or "")
             self.device = {
                 "tokenHash": str(device["tokenHash"]),
                 "name": str(device.get("name") or "")[:60],
                 "pairedAt": int(device.get("pairedAt") or 0),
             }
+            if valid_public_key(pub):
+                self.device["publicKey"] = pub
         pair = raw.get("pair")
         if isinstance(pair, dict) and pair.get("codeHash"):
             self.pair = {"codeHash": str(pair["codeHash"]), "expiresAt": int(pair.get("expiresAt") or 0)}
@@ -350,21 +371,35 @@ class WSConn(object):
             return
         role = msg.get("role")
         token = str(msg.get("token") or "")
+        public_key = str(msg.get("publicKey") or "")
         state = self.relay.state
+        if public_key and not valid_public_key(public_key):
+            await self.send_json({"type": "auth.error", "code": "BAD_KEY", "message": "公钥格式不合法"})
+            await self.close(4001, "bad key")
+            return
         if role in ("bridge", "bridge-ctl"):
             if not token or not hmac.compare_digest(sha256_hex(token), state.bridge_token_hash):
                 await self.send_json({"type": "auth.error", "code": "BAD_TOKEN", "message": "bridgeToken 无效"})
                 await self.close(4001, "bad token")
                 return
+            if public_key:
+                self.relay.bridgePublicKey = public_key
             self.role = role
             self.name = str(msg.get("name") or "")[:60]
-            await self.send_json({
+            if role == "bridge" or (role == "bridge-ctl" and not self.relay.bridgeName):
+                self.relay.bridgeName = self.name
+            peer_key = state.device.get("publicKey") if state.device else None
+            ok_msg = {
                 "type": "auth.ok",
                 "role": role,
                 "bridgeOnline": self.relay.bridge is not None,
                 "deviceOnline": self.relay.device is not None,
-            })
-            log("[auth] %s 接入 peer=%s" % (role, self.peer))
+                "e2e": bool(self.relay.bridgePublicKey and peer_key),
+            }
+            if role == "bridge" and peer_key:
+                ok_msg["peerPublicKey"] = peer_key
+            await self.send_json(ok_msg)
+            log("[auth] %s 接入 peer=%s e2e=%s" % (role, self.peer, bool(self.relay.bridgePublicKey)))
             if role == "bridge":
                 await self.relay.attach_bridge(self)
             else:
@@ -376,15 +411,33 @@ class WSConn(object):
                 await self.send_json({"type": "auth.error", "code": "BAD_TOKEN", "message": "设备未配对或令牌无效"})
                 await self.close(4001, "bad token")
                 return
+            stored_key = str(device.get("publicKey") or "")
+            if public_key:
+                if stored_key and not hmac.compare_digest(public_key, stored_key):
+                    await self.send_json({"type": "auth.error", "code": "BAD_KEY", "message": "设备公钥不匹配，请重新配对"})
+                    await self.close(4001, "bad key")
+                    return
+                if not stored_key:
+                    # 兼容旧配对升级：手机端首次携带公钥接入时补登记，并通知桥更新
+                    device["publicKey"] = public_key
+                    state.save()
+                    await self.relay.broadcast_ctrl({"type": "ctrl", "op": "device.key", "devicePublicKey": public_key})
+            elif stored_key:
+                await self.send_json({"type": "auth.error", "code": "KEY_REQUIRED", "message": "该设备已启用端到端加密，请升级手机端后重新连接"})
+                await self.close(4001, "key required")
+                return
             self.role = "device"
             self.name = device.get("name") or ""
+            bridge_key = self.relay.bridgePublicKey
             await self.send_json({
                 "type": "auth.ok",
                 "role": "device",
                 "bridgeOnline": self.relay.bridge is not None,
                 "deviceName": self.name,
+                "e2e": bool(public_key and bridge_key),
+                "peerPublicKey": bridge_key,
             })
-            log("[auth] device 接入 peer=%s name=%s" % (self.peer, self.name))
+            log("[auth] device 接入 peer=%s name=%s e2e=%s" % (self.peer, self.name, bool(public_key and bridge_key)))
             await self.relay.attach_device(self)
             return
         await self.send_json({"type": "auth.error", "code": "BAD_ROLE", "message": "未知角色"})
@@ -501,6 +554,8 @@ class Relay(object):
         self.state = state
         self.bridge = None
         self.device = None
+        self.bridgePublicKey = None  # 桥端 E2E 公钥（内存态，由桥鉴权时上报）
+        self.bridgeName = ""
         self.bridge_ctl = set()
         self.pair_attempts = {}  # ip -> [timestamps]
         self.pair_global = []  # 全局尝试时间戳
@@ -575,8 +630,16 @@ class Relay(object):
         except Exception:
             ttl = 300
         ttl = max(PAIR_TTL_MIN_SEC, min(PAIR_TTL_MAX_SEC, ttl))
+        pair_pub = str(msg.get("publicKey") or "")
+        if pair_pub and not valid_public_key(pair_pub):
+            await conn.send_json({"type": "ctrl", "op": "pair.error", "message": "桥公钥格式不合法"})
+            return
         expires_at = now_ms() + ttl * 1000
-        self.state.pair = {"codeHash": code_hash, "expiresAt": expires_at}
+        pair = {"codeHash": code_hash, "expiresAt": expires_at}
+        if pair_pub:
+            self.bridgePublicKey = pair_pub
+            pair["bridgePublicKey"] = pair_pub
+        self.state.pair = pair
         self.state.save()
         await conn.send_json({"type": "ctrl", "op": "pair.registered", "expiresAt": expires_at})
         log("[pair] 配对码已注册 ttl=%ss" % ttl)
@@ -596,7 +659,7 @@ class Relay(object):
             await conn.send_json({"type": "pong", "ts": now_ms()})
             return
         if conn.role == "device":
-            if mtype != "req":
+            if mtype not in ("req", "enc"):
                 return
             if self.bridge is None or self.bridge.closed:
                 await conn.send_json({
@@ -617,6 +680,12 @@ class Relay(object):
                 if self.device is not None and not self.device.closed:
                     await self.device.send_json(msg)
                 elif msg.get("event") == "notify" and isinstance(msg.get("data"), dict):
+                    self.state.enqueue_notify(msg)
+                return
+            if mtype == "enc":
+                if self.device is not None and not self.device.closed:
+                    await self.device.send_json(msg)
+                elif msg.get("queueable") is True:
                     self.state.enqueue_notify(msg)
                 return
             if mtype == "res":
@@ -675,6 +744,9 @@ class Relay(object):
             return 400, {"ok": False, "error": "bad_json"}
         code = str(data.get("code") or "").strip()
         device_name = "".join(ch for ch in str(data.get("deviceName") or "安卓设备") if ch.isprintable())[:60] or "安卓设备"
+        device_pub = str(data.get("devicePublicKey") or "")
+        if device_pub and not valid_public_key(device_pub):
+            return 400, {"ok": False, "error": "bad_public_key", "message": "设备公钥格式不合法"}
         pair = self.state.pair
         if not pair or int(pair.get("expiresAt") or 0) < now_ms():
             self.state.pair = None
@@ -685,7 +757,10 @@ class Relay(object):
             return 403, {"ok": False, "error": "invalid_code", "message": "配对码不正确"}
         self.pair_failures.pop(ip, None)
         token = secrets.token_urlsafe(32)
-        self.state.device = {"tokenHash": sha256_hex(token), "name": device_name, "pairedAt": now_ms()}
+        device_row = {"tokenHash": sha256_hex(token), "name": device_name, "pairedAt": now_ms()}
+        if device_pub:
+            device_row["publicKey"] = device_pub
+        self.state.device = device_row
         self.state.pair = None
         self.state.queue = []
         self.state.save()
@@ -693,13 +768,22 @@ class Relay(object):
         self.device = None
         if old is not None:
             await old.close(4002, "device re-paired")
-        log("[pair] 配对成功 device=%s" % device_name)
-        await self.broadcast_ctrl({"type": "ctrl", "op": "pair.ok", "deviceName": device_name})
+        bridge_pub = self.bridgePublicKey or pair.get("bridgePublicKey")
+        log("[pair] 配对成功 device=%s e2e=%s" % (device_name, bool(device_pub and bridge_pub)))
+        await self.broadcast_ctrl({
+            "type": "ctrl",
+            "op": "pair.ok",
+            "deviceName": device_name,
+            "devicePublicKey": device_pub or None,
+        })
         return 200, {
             "ok": True,
             "deviceToken": token,
             "deviceName": device_name,
             "bridgeOnline": self.bridge is not None,
+            "bridgeName": self.bridgeName,
+            "bridgePublicKey": bridge_pub,
+            "e2e": bool(device_pub and bridge_pub),
         }
 
     async def http_unpair(self, headers):
@@ -737,6 +821,8 @@ class Relay(object):
             "deviceOnline": self.device is not None,
             "queued": len(self.state.queue),
             "connections": self.conn_total,
+            "e2eBridgeKey": bool(self.bridgePublicKey),
+            "e2eDeviceKey": bool(self.state.device and self.state.device.get("publicKey")),
         }
 
 

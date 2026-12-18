@@ -8,6 +8,12 @@
 /源码/bridge/node_modules/
 *.log
 
+# 发布签名密钥与本地签名配置（绝不入库）
+/签名/
+*.jks
+*.keystore
+keystore.properties
+
 # Internal work-in-progress docs / privacy-bearing screenshots
 /文档/
 

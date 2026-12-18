@@ -1,6 +1,7 @@
 // 与 Relay 中转之间的 WebSocket 连接（Node 24 内置 WebSocket，客户端出站），
 // 支持首帧鉴权、请求/响应关联、自动重连退避；桥与模拟手机客户端共用。
 import { EventEmitter } from "node:events";
+import { createE2eSession, isValidPublicKey } from "./e2e.mjs";
 
 const AUTH_TIMEOUT_MS = 15_000;
 const RECONNECT_BASE_MS = 1000;
@@ -33,6 +34,45 @@ export class RelayClient extends EventEmitter {
     this._connectPromise = null;
     this._reconnectTimer = null;
     this._requestHandler = null;
+    // 端到端加密（P9-3）：identity 为本端长期 EC P-256 身份；peerPublicKey 为对端 SPKI 公钥
+    this.identity = o.e2eIdentity || null;
+    this.peerPublicKey = o.peerPublicKey || null;
+    this._e2e = null;
+    this._onPeerKey = typeof o.onPeerKey === "function" ? o.onPeerKey : null;
+    this._refreshE2e();
+  }
+
+  _refreshE2e() {
+    this._e2e = null;
+    if (!this.identity?.privateKey || !isValidPublicKey(this.peerPublicKey)) return false;
+    try {
+      this._e2e = createE2eSession(this.identity.privateKey, this.peerPublicKey);
+      return true;
+    } catch {
+      this._e2e = null;
+      return false;
+    }
+  }
+
+  isE2eActive() {
+    return Boolean(this._e2e);
+  }
+
+  /** 更新对端公钥（配对成功/重连 auth.ok 时）；返回是否已启用 E2E。 */
+  setPeerPublicKey(publicKey) {
+    if (!isValidPublicKey(publicKey)) return false;
+    const changed = this.peerPublicKey !== publicKey;
+    this.peerPublicKey = publicKey;
+    const ok = this._refreshE2e();
+    if (changed) {
+      try {
+        this._onPeerKey?.(publicKey);
+      } catch {
+        /* 回调失败不影响连接 */
+      }
+    }
+    this.emit("e2e", { active: ok });
+    return ok;
   }
 
   onRequest(fn) {
@@ -72,7 +112,9 @@ export class RelayClient extends EventEmitter {
 
       ws.addEventListener("open", () => {
         try {
-          ws.send(JSON.stringify({ type: "auth", role: this.role, token: this.token, name: this.name }));
+          const auth = { type: "auth", role: this.role, token: this.token, name: this.name };
+          if (this.identity?.publicKey) auth.publicKey = this.identity.publicKey;
+          ws.send(JSON.stringify(auth));
         } catch (err) {
           if (!settled) {
             settled = true;
@@ -94,11 +136,13 @@ export class RelayClient extends EventEmitter {
             this.authed = true;
             this._attempts = 0;
             clearTimeout(timer);
+            if (msg.peerPublicKey) this.setPeerPublicKey(msg.peerPublicKey);
+            msg.e2eActive = this.isE2eActive();
             if (!settled) {
               settled = true;
               resolve(msg);
             }
-            this.logger("[relay] 已连接并鉴权");
+            this.logger(`[relay] 已连接并鉴权${msg.e2eActive ? "（端到端加密已启用）" : ""}`);
             this.emit("connected", msg);
             return;
           }
@@ -163,10 +207,30 @@ export class RelayClient extends EventEmitter {
     this._reconnectTimer.unref?.();
   }
 
+  _wrapOutgoing(obj) {
+    if (!this._e2e) return obj;
+    if (this.role === "bridge-ctl") return obj;
+    const sensitive =
+      (this.role === "bridge" && (obj.type === "evt" || obj.type === "res" || obj.type === "req")) ||
+      (this.role === "device" && obj.type === "req");
+    if (!sensitive) return obj;
+    try {
+      const out = { v: 1, type: "enc", box: this._e2e.encrypt(obj) };
+      if (obj.id !== undefined) out.id = obj.id;
+      if (this.role === "bridge" && obj.type === "evt" && obj.event === "notify") out.queueable = true;
+      return out;
+    } catch (err) {
+      this.logger(`[e2e] 加密失败: ${err?.message || err}`);
+      return null;
+    }
+  }
+
   send(obj) {
     if (!this.ws || !this.authed || this.ws.readyState !== 1) return false;
+    const wire = this._wrapOutgoing(obj);
+    if (!wire) return false;
     try {
-      this.ws.send(JSON.stringify(obj));
+      this.ws.send(JSON.stringify(wire));
       return true;
     } catch (err) {
       this.logger(`[relay] 发送失败: ${err?.message || err}`);
@@ -175,6 +239,24 @@ export class RelayClient extends EventEmitter {
   }
 
   _onMessage(msg) {
+    if (msg.type === "enc") {
+      if (!this._e2e) {
+        this.logger("[e2e] 收到密文但尚未协商密钥，已丢弃");
+        this.emit("e2e_error", { reason: "no_session" });
+        return;
+      }
+      let inner;
+      try {
+        inner = this._e2e.decrypt(msg.box);
+      } catch (err) {
+        this.logger(`[e2e] 密文校验失败: ${err?.message || err}`);
+        this.emit("e2e_error", { reason: "decrypt_failed" });
+        return;
+      }
+      if (!inner || typeof inner !== "object") return;
+      this._onMessage(inner);
+      return;
+    }
     switch (msg.type) {
       case "res": {
         const p = this._pending.get(msg.id);

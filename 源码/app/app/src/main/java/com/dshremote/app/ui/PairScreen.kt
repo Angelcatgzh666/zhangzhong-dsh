@@ -20,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +38,9 @@ import com.dshremote.app.Prefs
 import kotlinx.coroutines.launch
 
 @Composable
-fun PairScreen(onPaired: () -> Unit) {
+fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
     val ctx = LocalContext.current
-    var base by remember { mutableStateOf(Prefs.DEFAULT_HTTP_BASE) }
+    var base by remember { mutableStateOf(Prefs.load(ctx)?.httpBase ?: Prefs.DEFAULT_HTTP_BASE) }
     var code by remember { mutableStateOf("") }
     var deviceName by remember { mutableStateOf("Android-" + Build.MODEL) }
     var busy by remember { mutableStateOf(false) }
@@ -103,10 +104,14 @@ fun PairScreen(onPaired: () -> Unit) {
                 error = null
                 scope.launch {
                     try {
-                        val res = LinkClient.pairWithCode(base, code, deviceName)
+                        val identity = Prefs.ensureE2eIdentity(ctx)
+                            ?: throw LinkException("E2E_KEY_FAILED", "系统密钥库不可用，无法生成端到端加密身份")
+                        val res = LinkClient.pairWithCode(base, code, deviceName, identity.second)
                         val token = res.optString("deviceToken")
                         if (token.isEmpty()) throw LinkException("BAD_RESPONSE", "配对响应缺少令牌")
-                        if (!Prefs.save(ctx, token, base, deviceName)) {
+                        val bridgePub = res.optString("bridgePublicKey", "").takeIf { com.dshremote.app.E2e.isValidPublicKey(it) }
+                        val pcName = res.optString("bridgeName", "").ifBlank { "电脑" }
+                        if (Prefs.saveNewProfile(ctx, pcName, token, base, deviceName, bridgePub) == null) {
                             throw LinkException("VAULT_FAILED", "系统密钥库不可用，无法安全保存令牌，请重试")
                         }
                         onPaired()
@@ -130,13 +135,16 @@ fun PairScreen(onPaired: () -> Unit) {
                 Text("连接并配对")
             }
         }
+        if (onCancel != null) {
+            TextButton(onClick = onCancel, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("取消，返回电脑列表") }
+        }
         Text(
             "连接方式：① 自建 Relay（推荐，见项目 relay/DEPLOY-DOCKER.md）；② Tailscale / ZeroTier 虚拟局域网直连 PC 上的 Relay；③ frp / cloudflared 内网穿透。详见项目文档《连接方式备选指南》。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "安全说明：配对走 HTTPS；设备令牌保存在系统密钥库加密的私有存储里；审批默认不放行，需在手机上逐次点选；系统通知不回显消息正文。",
+            "安全说明：配对走 HTTPS；聊天正文、请求参数与通知标题由手机与电脑端到端加密（ECDH P-256 + AES-256-GCM），中转只转发密文；设备令牌保存在系统密钥库加密的私有存储里；审批默认不放行，需在手机上逐次点选；系统通知不回显消息正文。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

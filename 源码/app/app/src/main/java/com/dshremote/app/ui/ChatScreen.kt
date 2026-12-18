@@ -8,6 +8,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -64,6 +66,8 @@ import com.dshremote.app.ChatItem
 import com.dshremote.app.ImageUtil
 import com.dshremote.app.LinkClient
 import com.dshremote.app.LinkIncoming
+import com.dshremote.app.PermissionOption
+import com.dshremote.app.PermissionSnapshot
 import com.dshremote.app.Prefs
 import com.dshremote.app.Projection
 import com.dshremote.app.QuestionRequest
@@ -103,6 +107,11 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
     var approvalToConfirm by remember { mutableStateOf<ApprovalRequest?>(null) }
     var approvalConfirmOutcome by remember { mutableStateOf("allowed-once") }
     var showApprovalDialog by remember { mutableStateOf(false) }
+    var permissionSnapshot by remember { mutableStateOf<PermissionSnapshot?>(null) }
+    var showPermissionDialog by remember { mutableStateOf(false) }
+    var permissionBusy by remember { mutableStateOf(false) }
+    var permissionError by remember { mutableStateOf<String?>(null) }
+    var permissionConfirmTarget by remember { mutableStateOf<PermissionOption?>(null) }
     val photoUri = remember { mutableStateOf<Uri?>(null) }
     val listState = rememberLazyListState()
     val link by LinkClient.state.collectAsState()
@@ -251,6 +260,62 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
         }
     }
 
+    // 1.5) 进入或新建会话后读取权限快照（只读折叠日志；失败不阻塞聊天）
+    LaunchedEffect(sessionId) {
+        val sid = sessionId ?: run {
+            permissionSnapshot = null
+            return@LaunchedEffect
+        }
+        try {
+            permissionSnapshot = Projection.permissionFromJson(LinkClient.getPermissionState(sid))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun refreshPermission() {
+        val sid = sessionId ?: return
+        if (permissionBusy) return
+        permissionBusy = true
+        permissionError = null
+        scope.launch {
+            try {
+                permissionSnapshot = Projection.permissionFromJson(LinkClient.getPermissionState(sid))
+            } catch (e: Exception) {
+                permissionError = e.message ?: "读取权限状态失败"
+            } finally {
+                permissionBusy = false
+            }
+        }
+    }
+
+    fun applyPermission(target: String) {
+        val sid = sessionId ?: return
+        if (permissionBusy) return
+        permissionBusy = true
+        permissionError = null
+        scope.launch {
+            try {
+                val res = LinkClient.setPermissionPreset(sid, target)
+                permissionSnapshot = Projection.permissionFromJson(res)
+                showPermissionDialog = false
+                android.widget.Toast.makeText(
+                    ctx,
+                    "已收紧为「${Projection.permissionLabel(target)}」",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } catch (e: Exception) {
+                permissionError = e.message ?: "切换权限失败"
+                // 失败后回读真实状态，避免面板停留在旧值；不覆盖错误提示
+                try {
+                    permissionSnapshot = Projection.permissionFromJson(LinkClient.getPermissionState(sid))
+                } catch (_: Exception) {
+                }
+            } finally {
+                permissionBusy = false
+            }
+        }
+    }
+
     // 2) 实时事件订阅：只接受当前会话的事件。
     //    新建会话时 sendPrompt 的响应（带回 sessionId）会晚于首批事件到达，
     //    因此 sessionId 尚为空时先把事件按序缓存，拿到 sessionId 后按 sid 回放。
@@ -281,6 +346,12 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
                     return
                 }
                 if (sid == sessionId) running = d.optString("status") == "running"
+            }
+            "permission.state" -> {
+                val sid = d.optString("sessionId")
+                if (sessionId == null || sid.isEmpty() || sid == sessionId) {
+                    permissionSnapshot = Projection.permissionFromJson(d)
+                }
             }
             "approval.request" -> {
                 val a = Projection.approvalFromJson(d)
@@ -448,7 +519,15 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
         }
     }
 
-    Scaffold(
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 600.dp
+        val contentMaxWidth = 760.dp
+        val bubbleMaxWidth = if (isWide) {
+            (maxWidth * 0.60f).coerceAtMost(560.dp)
+        } else {
+            (maxWidth - 56.dp).coerceAtLeast(200.dp).coerceAtMost(340.dp)
+        }
+        Scaffold(
         topBar = {
             TopAppBar(
                 title = {
@@ -462,6 +541,7 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
                         val sub = listOf(
                             if (running) "运行中…" else "空闲",
                             if (activeSubagents > 0) "子任务 $activeSubagents" else "",
+                            if (link.connected && link.e2e) "端到端加密" else "",
                             when {
                                 !link.connected -> "未连接"
                                 !link.bridgeOnline -> "电脑桥离线"
@@ -472,6 +552,8 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
                         ).filter { it.isNotEmpty() }.joinToString(" · ")
                         Text(
                             sub,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -481,10 +563,25 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
                     TextButton(onClick = onBack) { Text("返回") }
                 },
                 actions = {
+                    TextButton(
+                        onClick = {
+                            showPermissionDialog = true
+                            refreshPermission()
+                        },
+                        enabled = sessionId != null && link.connected && link.bridgeOnline,
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        Text(
+                            "权限·${Projection.permissionShortLabel(permissionSnapshot?.current)}",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                     if (running) {
                         TextButton(
                             onClick = { showStopConfirm = true },
                             enabled = !stopping && link.connected && link.bridgeOnline,
+                            contentPadding = PaddingValues(horizontal = 4.dp),
                         ) { Text(if (stopping) "停止中…" else "停止", color = MaterialTheme.colorScheme.error) }
                     }
                 },
@@ -492,98 +589,146 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
             )
         },
         bottomBar = {
+            val inputField: @Composable (Modifier) -> Unit = { mod ->
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = mod,
+                    placeholder = { Text("输入消息…") },
+                    maxLines = 4,
+                )
+            }
+            val sendControl: @Composable () -> Unit = {
+                Button(
+                    onClick = { send() },
+                    enabled = !sending && !running && link.connected && link.bridgeOnline && (input.isNotBlank() || pendingImages.isNotEmpty()),
+                ) { Text(if (sending) "发送中" else "发送") }
+            }
             Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .imePadding(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    error?.let {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                it,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(1f).padding(bottom = 4.dp),
-                            )
-                            if (!sending && !running && (input.isNotBlank() || pendingImages.isNotEmpty()) && link.connected && link.bridgeOnline) {
-                                TextButton(onClick = { send() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("重试发送", style = MaterialTheme.typography.labelSmall)
+                    Column(
+                        Modifier
+                            .widthIn(max = contentMaxWidth)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        error?.let {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    it,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f).padding(bottom = 4.dp),
+                                )
+                                if (!sending && !running && (input.isNotBlank() || pendingImages.isNotEmpty()) && link.connected && link.bridgeOnline) {
+                                    TextButton(onClick = { send() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                        Text("重试发送", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
-                    }
-                    attachInfo?.let {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        attachInfo?.let {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    pendingImages.clear()
+                                    attachInfo = null
+                                }) { Text("移除") }
+                            }
+                        }
+                        if (isWide) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TextButton(
+                                    onClick = launchCamera,
+                                    enabled = !sending,
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) { Text("拍照") }
+                                TextButton(
+                                    onClick = launchGallery,
+                                    enabled = !sending,
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) { Text("相册") }
+                                inputField(Modifier.weight(1f))
+                                sendControl()
+                            }
+                        } else {
+                            // 窄屏：输入框独占一行，操作按钮放第二行，避免小屏把输入框挤到不可用
+                            inputField(Modifier.fillMaxWidth())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TextButton(
+                                    onClick = launchCamera,
+                                    enabled = !sending,
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) { Text("拍照") }
+                                TextButton(
+                                    onClick = launchGallery,
+                                    enabled = !sending,
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) { Text("相册") }
+                                if (running) {
+                                    Text(
+                                        "本轮运行中，发送已锁定",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Box(Modifier.weight(1f))
+                                }
+                                sendControl()
+                            }
+                        }
+                        if (running) {
                             Text(
-                                it,
+                                "电脑端正在运行本轮，结束后才能继续发送；需要中止可点右上角「停止」。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = {
-                                pendingImages.clear()
-                                attachInfo = null
-                            }) { Text("移除") }
                         }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        TextButton(
-                            onClick = launchCamera,
-                            enabled = !sending,
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) { Text("拍照") }
-                        TextButton(
-                            onClick = launchGallery,
-                            enabled = !sending,
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) { Text("相册") }
-                        OutlinedTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("输入消息…") },
-                            maxLines = 4,
-                        )
-                        Button(
-                            onClick = { send() },
-                            enabled = !sending && !running && link.connected && link.bridgeOnline && (input.isNotBlank() || pendingImages.isNotEmpty()),
-                        ) { Text(if (sending) "发送中" else "发送") }
-                    }
-                    if (running) {
-                        Text(
-                            "电脑端正在运行本轮，结束后才能继续发送；需要中止可点右上角「停止」。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
         },
     ) { pad ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().padding(pad),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (loadError != null) {
-                item(key = "load-error") {
-                    Text(
-                        "加载历史失败：$loadError",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+        Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (loadError != null) {
+                    item(key = "load-error") {
+                        Text(
+                            "加载历史失败：$loadError",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
-            }
-            items(ordered, key = { it.seq }) { item ->
-                ChatItemRow(item, expandedReasoning)
-            }
+                items(ordered, key = { it.seq }) { item ->
+                    ChatItemRow(item, expandedReasoning, bubbleMaxWidth)
+                }
             items(pendingApprovals.values.toList(), key = { "ap-" + it.requestId }) { req ->
                 ApprovalCard(req, actionBusy == req.requestId, deviceLocked = km?.isDeviceSecure == true) { outcome ->
                     if (outcome == "allowed-once" || outcome == "allowed-session") requestApprovalApprove(req, outcome) else answerApproval(req.requestId, outcome)
@@ -619,6 +764,7 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
                     }
                 }
             }
+        }
         }
     }
 
@@ -673,16 +819,171 @@ fun ChatScreen(initialSessionId: String?, initialTitle: String, initialWorkspace
             },
         )
     }
+
+    val permBlockedReason = when {
+        running -> "会话正在运行；请先停止或等待本轮结束再调整权限。"
+        pendingApprovals.isNotEmpty() -> "该会话有待处理的审批；请先处理或等待超时后再调整权限。"
+        !link.connected -> "尚未连接到中转服务。"
+        !link.bridgeOnline -> "电脑桥离线，暂时不能调整权限。"
+        else -> null
+    }
+    if (showPermissionDialog) {
+        PermissionDialog(
+            snapshot = permissionSnapshot,
+            busy = permissionBusy,
+            error = permissionError,
+            blockedReason = permBlockedReason,
+            onRefresh = { refreshPermission() },
+            onRequest = { opt -> permissionConfirmTarget = opt },
+            onDismiss = {
+                if (!permissionBusy) {
+                    showPermissionDialog = false
+                    permissionError = null
+                }
+            },
+        )
+    }
+    permissionConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!permissionBusy) permissionConfirmTarget = null },
+            title = { Text("确认收紧权限？") },
+            text = {
+                Text(
+                    "将把该会话从「${Projection.permissionLabel(permissionSnapshot?.current)}」收紧到「${Projection.permissionLabel(target.name)}」。\n\n" +
+                        "手机端只收紧、不放宽：收紧后无法在手机上改回，只能到电脑端 DSH 操作。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !permissionBusy && permBlockedReason == null,
+                    onClick = {
+                        val name = target.name
+                        permissionConfirmTarget = null
+                        applyPermission(name)
+                    },
+                ) { Text(if (permissionBusy) "切换中…" else "确认收紧") }
+            },
+            dismissButton = {
+                TextButton(enabled = !permissionBusy, onClick = { permissionConfirmTarget = null }) { Text("取消") }
+            },
+        )
+    }
+    }
 }
 
 @Composable
-private fun ChatItemRow(item: ChatItem, expandedReasoning: MutableMap<Int, Boolean>) {
+private fun PermissionDialog(
+    snapshot: PermissionSnapshot?,
+    busy: Boolean,
+    error: String?,
+    blockedReason: String?,
+    onRefresh: () -> Unit,
+    onRequest: (PermissionOption) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("权限与审批") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "当前权限：${Projection.permissionLabel(snapshot?.current)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val detail = listOfNotNull(
+                    snapshot?.sandbox?.takeIf { it.isNotBlank() }?.let { "沙箱：$it" },
+                    snapshot?.approval?.takeIf { it.isNotBlank() }?.let { "审批策略：$it" },
+                ).joinToString(" · ")
+                if (detail.isNotBlank()) {
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "远程只收紧、不放宽：手机端只能把权限调低；如需放宽或改回，请到电脑端 DSH 操作。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (blockedReason != null) {
+                    Text(
+                        blockedReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                val options = snapshot?.options ?: emptyList()
+                if (options.isEmpty()) {
+                    Text("尚未读取到可调整的权限选项，请点「刷新状态」。", style = MaterialTheme.typography.bodySmall)
+                }
+                for (opt in options) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "收紧到：${Projection.permissionLabel(opt.name)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (snapshot?.current == opt.name) {
+                                    Text(
+                                        "当前",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (opt.hint.isNotBlank()) {
+                                Text(
+                                    opt.hint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onRequest(opt) },
+                                enabled = opt.canApply && !busy && blockedReason == null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(if (opt.canApply) "收紧到此权限" else "不可用") }
+                        }
+                    }
+                }
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        "⚠ $error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onRefresh, enabled = !busy) { Text(if (busy) "读取中…" else "刷新状态") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun ChatItemRow(item: ChatItem, expandedReasoning: MutableMap<Int, Boolean>, bubbleMaxWidth: androidx.compose.ui.unit.Dp) {
     when (item.kind) {
         "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.widthIn(max = 320.dp),
+                modifier = Modifier.widthIn(max = bubbleMaxWidth),
             ) {
                 Text(item.text, Modifier.padding(10.dp), style = MaterialTheme.typography.bodyMedium)
             }
@@ -709,7 +1010,7 @@ private fun ChatItemRow(item: ChatItem, expandedReasoning: MutableMap<Int, Boole
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.widthIn(max = 340.dp),
+                    modifier = Modifier.widthIn(max = bubbleMaxWidth),
                 ) {
                     Text(item.text, Modifier.padding(10.dp), style = MaterialTheme.typography.bodyMedium)
                 }

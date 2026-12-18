@@ -69,7 +69,81 @@ data class QuestionRequest(
     val expiresAt: Long,
 )
 
+data class PermissionOption(
+    val name: String,
+    val canApply: Boolean,
+    val hint: String,
+)
+
+/** 手机端权限面板快照（远程只收紧、不放宽）。 */
+data class PermissionSnapshot(
+    val sessionId: String = "",
+    val current: String = "unknown",
+    val known: Boolean = false,
+    val preset: String? = null,
+    val sandbox: String? = null,
+    val approval: String? = null,
+    val options: List<PermissionOption> = emptyList(),
+    val tightenOnly: Boolean = true,
+    val requested: String? = null,
+    val confirmed: Boolean? = null,
+)
+
 object Projection {
+
+    private fun optText(o: JSONObject, key: String): String? {
+        if (!o.has(key) || o.isNull(key)) return null
+        return o.optString(key, "").takeIf { it.isNotBlank() }
+    }
+
+    fun permissionFromJson(o: JSONObject): PermissionSnapshot {
+        val opts = ArrayList<PermissionOption>()
+        val arr = o.optJSONArray("options")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val name = it.optString("name", "")
+                if (name.isEmpty()) continue
+                opts.add(
+                    PermissionOption(
+                        name = name,
+                        canApply = it.optBoolean("canApply", false),
+                        hint = it.optString("hint", ""),
+                    )
+                )
+            }
+        }
+        return PermissionSnapshot(
+            sessionId = o.optString("sessionId", ""),
+            current = o.optString("current", "unknown").ifBlank { "unknown" },
+            known = o.optBoolean("known", false),
+            preset = optText(o, "preset"),
+            sandbox = optText(o, "sandbox"),
+            approval = optText(o, "approval"),
+            options = opts,
+            tightenOnly = o.optBoolean("tightenOnly", true),
+            requested = optText(o, "requested"),
+            confirmed = if (o.has("confirmed")) o.optBoolean("confirmed") else null,
+        )
+    }
+
+    fun permissionLabel(name: String?): String = when (name) {
+        "read-only" -> "只读"
+        "workspace-write" -> "工作区可写"
+        "danger-full-access" -> "完全权限"
+        "auto" -> "自动（完全权限 + 逐次审批）"
+        "custom" -> "自定义"
+        "unknown", "", null -> "未知"
+        else -> name
+    }
+
+    fun permissionShortLabel(name: String?): String = when (name) {
+        "read-only" -> "只读"
+        "workspace-write" -> "工作区"
+        "danger-full-access", "auto" -> "完全"
+        "custom" -> "自定义"
+        else -> "未知"
+    }
 
     fun contentText(v: Any?): String {
         return when (v) {
