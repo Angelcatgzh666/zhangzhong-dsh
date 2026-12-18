@@ -11,7 +11,7 @@
 ## 下载安装
 
 - 直接下载：前往 [GitHub Releases](https://github.com/Angelcatgzh666/zhangzhong-dsh/releases) 下载 `dsh-remote-0.4.0-release.apk`（v0.4.0 起为正式签名 Release 构建，Android 8.0+；首次安装需允许“安装未知应用”）。
-- 校验：`SHA-256 = 6d7d83ab06e04df7442b4fa09469a59577e810a1e76094b224caaa721e3f9419`
+- 校验：`SHA-256 = f37a2a2c2258d0fa9f71e8482f51f7d5efe6ac2db708f877d38312bf7d72fa27`（与 Release 附件 `.sha256` 一致）
 - 源码构建：见下方“构建 Android App”；仓库不把 APK 提交进 Git 历史，发行包通过 Releases 分发。
 
 ## 功能
