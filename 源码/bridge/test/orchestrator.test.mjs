@@ -8,7 +8,33 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Orchestrator } from "../src/orchestrator.mjs";
+import zlib from "node:zlib";
+
+// 测试隔离：使用临时 DSH_HOME 并预置一条“桌面端已有会话”，不依赖运行测试的机器上的 ~/.dsh。
+const TEST_DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-orch-home-"));
+process.env.DSH_HOME = TEST_DSH_HOME;
+process.env.DSH_MOBILE_HOME = path.join(TEST_DSH_HOME, "mobile");
+const seedSessionDir = path.join(TEST_DSH_HOME, "sessions", "workspace-test", "session-seed");
+fs.mkdirSync(seedSessionDir, { recursive: true });
+const seedEvents = [
+  { type: "session", id: "session-seed", cwd: "D:\\fake-workspace", createdAt: Date.now() },
+  { type: "session/title", data: { title: "测试会话" } },
+];
+fs.writeFileSync(
+  path.join(seedSessionDir, "session.v4.jsonl.zstd"),
+  zlib.zstdCompressSync(Buffer.from(seedEvents.map((e) => JSON.stringify(e)).join("\n"), "utf8")),
+);
+fs.mkdirSync(path.join(TEST_DSH_HOME, "storages"), { recursive: true });
+fs.writeFileSync(
+  path.join(TEST_DSH_HOME, "storages", "workspace.json"),
+  JSON.stringify({
+    unit: { name: "workspace", version: 2 },
+    global: { defaultWorkspaceId: "w1", workspaceIds: ["w1"], archivedSessionIds: [], pinnedSessionIds: [] },
+    tables: { workspaces: { w1: { path: "D:\\fake-workspace", title: "fake-workspace", sessionIds: ["session-seed"] } } },
+  }),
+);
+
+const { Orchestrator } = await import("../src/orchestrator.mjs");
 
 /** 每个测试用独立的临时 workspace.json，避免新建会话登记逻辑写到真实 ~/.dsh。 */
 function makeTempRegistry() {
