@@ -207,7 +207,7 @@ object Prefs {
         return out
     }
 
-    /** 保存并激活一台新电脑的配对资料（同一手机可保留多台电脑）。 */
+    /** 保存并激活一台电脑的配对资料（同一手机可保留多台电脑；同通道重新配对时覆盖旧档案）。 */
     fun saveNewProfile(
         ctx: Context,
         pcName: String,
@@ -215,22 +215,50 @@ object Prefs {
         httpBase: String,
         deviceName: String,
         peerPublicKey: String? = null,
+        channelId: String = "",
     ): String? {
         val p = sp(ctx)
         val enc = TokenVault.encrypt(token) ?: return null
         val base = normalizeHttpBase(httpBase)
+        val cid = channelId.trim()
         val arr = readProfiles(p)
-        val id = "pc-" + UUID.randomUUID().toString().take(8)
-        val name = pcName.trim().ifBlank { "电脑 ${arr.length() + 1}" }.take(40)
+        var replaced = -1
+        for (i in 0 until arr.length()) {
+            val existing = arr.optJSONObject(i) ?: continue
+            val existingBase = normalizeHttpBase(existing.optString("httpBase", ""))
+            val existingCid = existing.optString("channelId", "").trim()
+            val same = if (cid.isNotEmpty()) {
+                existingCid == cid && existingBase == base
+            } else {
+                existingCid.isEmpty() && existingBase == base
+            }
+            if (same) {
+                replaced = i
+                break
+            }
+        }
+        val existingId = if (replaced >= 0) {
+            arr.optJSONObject(replaced)?.optString("id", "").orEmpty()
+        } else {
+            ""
+        }
+        val id = existingId.ifBlank { "pc-" + UUID.randomUUID().toString().take(8) }
+        val fallbackName = if (replaced >= 0) {
+            arr.optJSONObject(replaced)?.optString("name", "")?.takeIf { it.isNotBlank() } ?: "电脑 ${replaced + 1}"
+        } else {
+            "电脑 ${arr.length() + 1}"
+        }
+        val name = pcName.trim().ifBlank { fallbackName }.take(40)
         val obj = JSONObject()
             .put("id", id)
             .put("name", name)
+            .put("channelId", cid)
             .put("httpBase", base)
             .put("wsUrl", deriveWsUrl(base))
             .put("deviceName", deviceName)
             .put("tokenEnc", enc)
             .put("peerPub", if (E2e.isValidPublicKey(peerPublicKey)) peerPublicKey else "")
-        arr.put(obj)
+        if (replaced >= 0) arr.put(replaced, obj) else arr.put(obj)
         while (arr.length() > 8) arr.remove(0)
         p.edit().putString("profiles_json", arr.toString()).apply()
         applyActive(p, obj)

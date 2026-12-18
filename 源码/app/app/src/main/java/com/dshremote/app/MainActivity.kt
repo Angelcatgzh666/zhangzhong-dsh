@@ -86,6 +86,9 @@ private fun AppRoot(deepLink: MutableState<String?>) {
     when (val s = screen) {
         is Screen.Pair -> PairScreen(
             onPaired = {
+                // 新配对可能切换了电脑档案：先断开旧连接再以新档案重连
+                LinkClient.stop()
+                LinkClient.start(ctx)
                 LinkService.start(ctx)
                 screen = Screen.Sessions
             },

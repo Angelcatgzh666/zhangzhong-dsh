@@ -162,6 +162,7 @@ export async function startPairUiServer(opts = {}) {
             error: pairError,
           },
           relayUrl: cfg.relayUrl,
+          channelId: cfg.channelId || "",
         });
         return;
       }
@@ -203,6 +204,7 @@ export async function startPairUiServer(opts = {}) {
             expiresAt: pairInfo.expiresAt,
             relayUrl: cfg.relayUrl,
             pairBase: toHttpBase(cfg.relayUrl),
+            channelId: cfg.channelId || "",
           });
         } catch (err) {
           pairError = String(err?.message || err);

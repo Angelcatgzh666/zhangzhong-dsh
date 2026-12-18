@@ -420,19 +420,21 @@ fun SessionsScreen(
                                             LinkClient.start(ctx)
                                         }
                                     }) { Text("切换") }
-                                } else {
-                                    TextButton(onClick = {
-                                        Prefs.removeProfile(ctx, p.id)
-                                        if (Prefs.load(ctx) == null) {
-                                            showSettings = false
-                                            onUnpair()
-                                        } else {
-                                            showSettings = false
-                                            LinkClient.stop()
-                                            LinkClient.start(ctx)
-                                        }
-                                    }) { Text("移除", color = MaterialTheme.colorScheme.error) }
                                 }
+                                TextButton(onClick = {
+                                    val wasActive = p.active
+                                    Prefs.removeProfile(ctx, p.id)
+                                    if (Prefs.load(ctx) == null) {
+                                        showSettings = false
+                                        onUnpair()
+                                    } else if (wasActive) {
+                                        showSettings = false
+                                        LinkClient.stop()
+                                        LinkClient.start(ctx)
+                                    } else {
+                                        profiles = Prefs.profiles(ctx)
+                                    }
+                                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }

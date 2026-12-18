@@ -15,6 +15,7 @@ export class RelayClient extends EventEmitter {
    * @param {string} o.token   bridgeToken 或 deviceToken
    * @param {boolean} [o.autoReconnect]
    * @param {string} [o.name]  设备名等可读标识
+   * @param {string} [o.channel] 通道标识（多电脑隔离；bridge/bridge-ctl 使用）
    */
   constructor(o) {
     super();
@@ -22,6 +23,7 @@ export class RelayClient extends EventEmitter {
     this.role = o.role;
     this.token = o.token;
     this.name = o.name || "";
+    this.channel = String(o.channel || "").trim();
     this.autoReconnect = o.autoReconnect !== false;
     this.logger = o.logger || (() => {});
     this.ws = null;
@@ -113,6 +115,7 @@ export class RelayClient extends EventEmitter {
       ws.addEventListener("open", () => {
         try {
           const auth = { type: "auth", role: this.role, token: this.token, name: this.name };
+          if (this.channel) auth.channel = this.channel;
           if (this.identity?.publicKey) auth.publicKey = this.identity.publicKey;
           ws.send(JSON.stringify(auth));
         } catch (err) {

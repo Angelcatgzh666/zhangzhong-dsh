@@ -33,6 +33,7 @@ export async function startBridge(cfg, { logger = () => {} } = {}) {
     url: cfg.relayUrl,
     role: "bridge",
     token: cfg.bridgeToken,
+    channel: cfg.channelId,
     name: os.hostname(),
     logger,
     e2eIdentity,
@@ -59,7 +60,7 @@ export async function startBridge(cfg, { logger = () => {} } = {}) {
   transport.on("replaced", () => {
     if (replacedExiting) return;
     replacedExiting = true;
-    logger("[relay] 同一通道被另一台电脑占用（4002 replaced by new bridge）：本机停止自动重连并退出，避免两台电脑互踢。两台电脑同时使用需分别配置不同的 Relay 通道与 bridgeToken。");
+    logger("[relay] 同一通道被另一台电脑占用（4002 replaced by new bridge）：本机停止自动重连并退出，避免两台电脑互踢。请确认两台电脑的 config.json 中 channelId 不同。");
     try {
       transport.close();
     } catch {
@@ -109,6 +110,8 @@ export async function createPairingSession(cfg, { ttlSec = 300, logger = () => {
     url: cfg.relayUrl,
     role: "bridge-ctl",
     token: cfg.bridgeToken,
+    channel: cfg.channelId,
+    name: os.hostname(),
     autoReconnect: true,
     logger,
     e2eIdentity: loadOrCreateIdentity(),

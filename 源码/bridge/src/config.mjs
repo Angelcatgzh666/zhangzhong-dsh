@@ -19,6 +19,8 @@ export function loadConfig() {
   return {
     relayUrl: process.env.DSH_MOBILE_RELAY_URL || file.relayUrl || DEFAULT_RELAY_URL,
     bridgeToken: process.env.DSH_MOBILE_BRIDGE_TOKEN || file.bridgeToken || "",
+    // 每台电脑独立的 Relay 通道标识；留空表示兼容 v0.5.x 的默认通道
+    channelId: String(process.env.DSH_MOBILE_CHANNEL_ID || file.channelId || "").trim(),
     workspace: process.env.DSH_MOBILE_WORKSPACE || file.workspace || DEFAULT_WORKSPACE_DIR,
     approvalTimeoutSec: Number(file.approvalTimeoutSec || 120),
     questionTimeoutSec: Number(file.questionTimeoutSec || 180),

@@ -133,12 +133,32 @@ def ws_auth(port, role, token=TOKEN):
     return w
 
 
-def ws_auth_key(port, role, token, public_key, name="audit-pc"):
+def ws_auth_key(port, role, token, public_key, name="audit-pc", channel=""):
     w = WS(port)
-    w.send(json.dumps({"type": "auth", "role": role, "token": token, "name": name, "publicKey": public_key}))
+    msg = {"type": "auth", "role": role, "token": token, "name": name, "publicKey": public_key}
+    if channel:
+        msg["channel"] = channel
+    w.send(json.dumps(msg))
     a = w.recv()
     assert a.get("type") == "auth.ok", a
     return w, a
+
+
+def ws_auth_bridge_channel(port, role, token, channel, name="audit-pc"):
+    w = WS(port)
+    w.send(json.dumps({"type": "auth", "role": role, "token": token, "name": name, "channel": channel}))
+    a = w.recv()
+    assert a.get("type") == "auth.ok", a
+    return w, a
+
+
+def drain_ws(w, timeout=0.25):
+    out = []
+    while True:
+        try:
+            out.append(w.recv(timeout=timeout))
+        except Exception:
+            return out
 
 
 def rss_mb(pid):
@@ -196,7 +216,7 @@ def main():
         # 2. status auth
         st1, b1 = http_req(port, "GET", API + "/status")
         st2, b2 = http_req(port, "GET", API + "/status", headers={"Authorization": "Bearer " + TOKEN})
-        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.5.2",
+        record("status requires bridge token", st1 == 401 and st2 == 200 and b2.get("version") == "0.6.0",
                f"noauth={st1} auth={st2} version={b2.get('version')}")
 
         # 3. WS Origin rejection
@@ -294,6 +314,85 @@ def main():
         br_e.close()
         time.sleep(0.3)
 
+        # 5a2. 多通道：两台电脑不同 channelId 同时在线，互不驱逐；请求/队列/解绑按通道隔离
+        ch_a, ch_b = "pc-alpha", "pc-beta"
+        code_a, code_b = "34567890", "45678901"
+        w_bad = WS(port)
+        w_bad.send(json.dumps({"type": "auth", "role": "bridge", "token": TOKEN, "channel": "bad channel!"}))
+        bad_ack = w_bad.recv()
+        w_bad.close()
+        record("multi-channel rejects bad channel id",
+               bad_ack.get("type") == "auth.error" and bad_ack.get("code") == "BAD_CHANNEL",
+               f"reply={bad_ack.get('code') or bad_ack.get('type')}")
+        br_a, aok_br_a = ws_auth_bridge_channel(port, "bridge", TOKEN, ch_a, "PC-ALPHA")
+        br_b, aok_br_b = ws_auth_bridge_channel(port, "bridge", TOKEN, ch_b, "PC-BETA")
+        ctl_a, _ = ws_auth_key(port, "bridge-ctl", TOKEN, pub_bridge, "PC-ALPHA", channel=ch_a)
+        ctl_b, _ = ws_auth_key(port, "bridge-ctl", TOKEN, pub_bridge, "PC-BETA", channel=ch_b)
+        ctl_a.send(json.dumps({"type": "ctrl", "op": "pair.register",
+                               "codeHash": hashlib.sha256(code_a.encode()).hexdigest(), "expiresInSec": 30}))
+        ctl_a.recv()
+        ctl_b.send(json.dumps({"type": "ctrl", "op": "pair.register",
+                               "codeHash": hashlib.sha256(code_b.encode()).hexdigest(), "expiresInSec": 30}))
+        ctl_b.recv()
+        st_a, b_a = http_req(port, "POST", API + "/pair",
+                             json.dumps({"code": code_a, "deviceName": "phone-alpha", "devicePublicKey": pub_phone}).encode(),
+                             headers={"X-Real-IP": "203.0.113.11"})
+        st_b, b_b = http_req(port, "POST", API + "/pair",
+                             json.dumps({"code": code_b, "deviceName": "phone-beta", "devicePublicKey": pub_phone}).encode(),
+                             headers={"X-Real-IP": "203.0.113.12"})
+        ctl_a.close()
+        ctl_b.close()
+        record("multi-channel pair routes by code to isolated channels",
+               st_a == 200 and st_b == 200 and b_a.get("channelId") == ch_a and b_b.get("channelId") == ch_b
+               and bool(b_a.get("deviceToken")) and bool(b_b.get("deviceToken"))
+               and b_a.get("deviceToken") != b_b.get("deviceToken")
+               and b_a.get("bridgeName") == "PC-ALPHA" and b_b.get("bridgeName") == "PC-BETA",
+               f"a={st_a}/{b_a.get('channelId')}/{b_a.get('bridgeName')} b={st_b}/{b_b.get('channelId')}/{b_b.get('bridgeName')}")
+        dev_a, aok_dev_a = ws_auth_key(port, "device", b_a.get("deviceToken", ""), pub_phone, "phone-alpha")
+        dev_b, aok_dev_b = ws_auth_key(port, "device", b_b.get("deviceToken", ""), pub_phone, "phone-beta")
+        record("multi-channel device auth keeps channel identity",
+               aok_dev_a.get("channel") == ch_a and aok_dev_b.get("channel") == ch_b
+               and aok_dev_a.get("peerPublicKey") == pub_bridge and aok_dev_b.get("peerPublicKey") == pub_bridge,
+               f"a={aok_dev_a.get('channel')} b={aok_dev_b.get('channel')}")
+        drain_ws(br_a)
+        drain_ws(br_b)
+        dev_a.send(json.dumps({"type": "req", "id": "req-a", "action": "ping"}))
+        dev_b.send(json.dumps({"type": "req", "id": "req-b", "action": "ping"}))
+        got_a = br_a.recv().get("id")
+        got_b = br_b.recv().get("id")
+        leaked_other = drain_ws(br_a, 0.15)
+        record("multi-channel requests do not cross",
+               got_a == "req-a" and got_b == "req-b" and not any(m.get("id") == "req-b" for m in leaked_other),
+               f"bridgeA_got={got_a} bridgeB_got={got_b} bridgeA_extra={leaked_other}")
+        st_sa, s_a = http_req(port, "GET", API + "/status?channel=" + ch_a, headers={"Authorization": "Bearer " + TOKEN})
+        st_sb, s_b = http_req(port, "GET", API + "/status?channel=" + ch_b, headers={"Authorization": "Bearer " + TOKEN})
+        record("multi-channel status is isolated",
+               st_sa == 200 and st_sb == 200 and s_a.get("channelId") == ch_a and s_b.get("channelId") == ch_b
+               and s_a.get("bridgeOnline") is True and s_b.get("bridgeOnline") is True
+               and s_a.get("deviceOnline") is True and s_b.get("deviceOnline") is True
+               and s_a.get("queued") == 0 and s_b.get("queued") == 0,
+               f"a={s_a.get('bridgeOnline')}/{s_a.get('deviceOnline')}/{s_a.get('queued')} b={s_b.get('bridgeOnline')}/{s_b.get('deviceOnline')}/{s_b.get('queued')}")
+        dev_a.close()
+        time.sleep(0.2)
+        br_a.send(json.dumps({"type": "enc", "queueable": True, "box": "BOX-ALPHA-" + "A" * 86}))
+        time.sleep(0.2)
+        _, s_a2 = http_req(port, "GET", API + "/status?channel=" + ch_a, headers={"Authorization": "Bearer " + TOKEN})
+        _, s_b2 = http_req(port, "GET", API + "/status?channel=" + ch_b, headers={"Authorization": "Bearer " + TOKEN})
+        record("multi-channel offline queue stays in its own channel",
+               s_a2.get("queued") == 1 and s_b2.get("queued") == 0,
+               f"alpha_queued={s_a2.get('queued')} beta_queued={s_b2.get('queued')}")
+        st_u, b_u = http_req(port, "POST", API + "/unpair",
+                             headers={"Authorization": "Bearer " + TOKEN, "X-DSH-Channel": ch_b})
+        _, s_a3 = http_req(port, "GET", API + "/status?channel=" + ch_a, headers={"Authorization": "Bearer " + TOKEN})
+        _, s_b3 = http_req(port, "GET", API + "/status?channel=" + ch_b, headers={"Authorization": "Bearer " + TOKEN})
+        record("multi-channel unpair only revokes target channel",
+               st_u == 200 and s_a3.get("devicePaired") is True and s_b3.get("devicePaired") is False,
+               f"unpair={st_u} alpha_paired={s_a3.get('devicePaired')} beta_paired={s_b3.get('devicePaired')}")
+        dev_b.close()
+        br_a.close()
+        br_b.close()
+        time.sleep(0.2)
+
         # 5b. P10-3 trusted proxy CIDR: only trust forwarding headers from configured proxies
         import importlib.util
         spec = importlib.util.spec_from_file_location("relay_mod", args.relay)
@@ -308,6 +407,27 @@ def main():
         record("P10-3 trusted proxy CIDR parsing",
                ip_trusted == "203.0.113.77" and ip_untrusted == "198.51.100.9" and ip_loop == "203.0.113.88" and ip_bad == "198.51.100.9",
                f"trusted={ip_trusted} untrusted={ip_untrusted} loopback_xff={ip_loop} spoof_rejected={ip_bad}")
+
+        # 5c. 旧单通道 state.json 自动迁移到默认通道，旧设备令牌与密文队列保留
+        legacy_dir = tempfile.mkdtemp(prefix="dsh-relay-legacy-")
+        try:
+            legacy_payload = {
+                "device": {"tokenHash": "a" * 64, "name": "old-phone", "pairedAt": 1, "publicKey": pub_phone},
+                "pair": None,
+                "queue": [{"ts": int(time.time() * 1000), "env": {"type": "enc", "queueable": True, "box": "LEGACY-" + "C" * 80}}],
+            }
+            with open(os.path.join(legacy_dir, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(legacy_payload, fh)
+            st_mig = relay_mod.RelayState(legacy_dir, TOKEN)
+            with open(os.path.join(legacy_dir, "state.json"), encoding="utf-8") as fh:
+                saved_mig = json.load(fh)
+            record("multi-channel legacy state.json migrates to default channel",
+                   "" in st_mig.channels and st_mig.channels[""]["device"]["name"] == "old-phone"
+                   and len(st_mig.channels[""]["queue"]) == 1 and saved_mig.get("version") == 2
+                   and "" in (saved_mig.get("channels") or {}),
+                   f"saved_version={saved_mig.get('version')} channels={list((saved_mig.get('channels') or {}).keys())}")
+        finally:
+            shutil.rmtree(legacy_dir, ignore_errors=True)
 
         # 6. pair rate limit: per real IP via X-Real-IP
         bad = json.dumps({"code": "00000000", "deviceName": "audit"}).encode()

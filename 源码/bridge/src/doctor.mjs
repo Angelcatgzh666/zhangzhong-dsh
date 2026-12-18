@@ -18,6 +18,8 @@ export function runDoctor(cfg = {}, opts = {}) {
   const relayOk = /^(https|wss):\/\//i.test(relayUrl);
   const token = String(cfg.bridgeToken || "");
   const tokenOk = token.length >= 16;
+  const channelId = String(cfg.channelId || "").trim();
+  const channelOk = !channelId || /^[A-Za-z0-9._-]{1,64}$/.test(channelId);
 
   const dshExeOk = fs.existsSync(DSH_EXE);
   const credentialsOk = fs.existsSync(CREDENTIALS_FILE);
@@ -34,14 +36,16 @@ export function runDoctor(cfg = {}, opts = {}) {
     check(
       "config",
       "桥配置文件",
-      configFileOk && relayOk && tokenOk,
+      configFileOk && relayOk && tokenOk && channelOk,
       !configFileOk
         ? `未找到 ${CONFIG_FILE}`
         : !relayOk
           ? "relayUrl 未配置或不是 https/wss 地址"
           : !tokenOk
             ? "bridgeToken 未配置或长度不足"
-            : `已配置：${relayUrl}`,
+            : !channelOk
+              ? "channelId 不合法（仅允许 1-64 位字母数字与 ._-）"
+              : `已配置：${relayUrl}（本机通道：${channelId || "旧版默认"}）`,
       `请重新运行安装器，并把真实 Relay 地址与 bridgeToken 写入 ${CONFIG_FILE}。`,
     ),
     check(

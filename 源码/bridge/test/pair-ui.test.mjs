@@ -21,6 +21,7 @@ fs.writeFileSync(
   JSON.stringify({
     relayUrl: "wss://relay.example.invalid/api/dsh-relay/v1/ws",
     bridgeToken: "test-token-1234567890abcdef",
+    channelId: "pc-test-001",
     dshInstallDir: FAKE_DSH,
   }),
 );
@@ -67,6 +68,8 @@ test("pair-ui: 本机页面、状态检查与配对码接口", async () => {
     assert.ok(st.doctor.checks.some((c) => c.id === "runtime" && c.ok));
     assert.ok(st.doctor.checks.some((c) => c.id === "dsh" && c.ok));
     assert.equal(st.pair.active, false);
+    assert.equal(st.channelId, "pc-test-001");
+    assert.ok(st.doctor.checks.some((c) => c.id === "config" && c.detail.includes("pc-test-001")));
 
     const created = await (
       await fetch(`http://127.0.0.1:${srv.port}/api/pair/new`, { method: "POST", headers })
@@ -75,6 +78,7 @@ test("pair-ui: 本机页面、状态检查与配对码接口", async () => {
     assert.equal(created.code, "12345678");
     assert.equal(created.relayUrl, cfg.relayUrl);
     assert.equal(created.pairBase, "https://relay.example.invalid/api/dsh-relay/v1");
+    assert.equal(created.channelId, "pc-test-001");
 
     const active = await (await fetch(`http://127.0.0.1:${srv.port}/api/pair/status`, { headers })).json();
     assert.equal(active.active, true);

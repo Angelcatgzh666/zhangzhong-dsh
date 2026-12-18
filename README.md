@@ -29,7 +29,7 @@
 - **高危命令分层识别**：只读白名单 / 归一化与编码解码递归 / 规则族 / 审计与确认四层；高危操作禁止会话级放行，默认逐次人工确认（锁屏设备需通过锁屏确认），审计记录规则 ID 与命令 SHA-256。
 - **权限模式面板（只收紧）**：聊天页显示当前权限并可从手机端收紧到只读；`workspace-write` / `danger-full-access` 不放宽，未知状态仅允许先收紧到只读。
 - **端到端加密**：v0.4.0 起 App 与 PC 桥使用 ECDH P-256 + HKDF-SHA256 + AES-256-GCM；Relay 只转发密文，离线队列只保存密文。
-- **多电脑档案**：一台手机可保存多台电脑的配对档案并切换；当前 Relay 通道仍为单设备模型。
+- **多电脑同时在线**：每台电脑配置独立 `channelId`，多台电脑可同时在线互不驱逐；一台手机可保存多台电脑（最多 8 台）的配对档案并随时切换，重新配对同一台电脑会覆盖旧档案。
 - **自适应屏幕**：使用 `BoxWithConstraints` 适配窄屏/宽屏/横屏，窄屏输入栏自动拆行，宽屏限制内容宽度并居中。
 - **安全默认值**：8 位一次性配对码、设备令牌存 AndroidKeyStore（AES-GCM）、传输仅 HTTPS/WSS、Token 失败不回退明文、锁屏确认后才允许敏感操作。
 
@@ -86,7 +86,7 @@ curl https://<你的域名>/api/dsh-relay/v1/health
 2. 安装器确认 DeepSeek Harness 目录后，填入你的自建 Relay 地址和 `bridgeToken`；无需管理员权限、无需预装 Node.js。
 3. 安装完成后自动打开「掌中DSH 上手指引」本地页面：检查环境 → 生成 8 位配对码与二维码。
 4. 打开手机 App 配对页，点「扫描电脑上的二维码」拍摄电脑屏幕上的二维码，自动填入 Relay 地址与配对码并连接；也可以手动填写。
-5. 之后可随时双击桌面 “ZhongDsh Pair Helper”：会同时启动本机桥并打开配对助手；在哪台电脑双击，哪台电脑就接管手机连接，不需要额外的启动桥快捷方式。
+5. 之后可随时双击桌面 “ZhongDsh Pair Helper”：会同时启动本机桥并打开配对助手，不需要额外的启动桥快捷方式。新装电脑会自动生成独立的 `channelId`，两台电脑可以同时在线；在第二台电脑上双击配对助手，用手机 App 扫码/输入配对码即可在手机里新增并切换到第二台电脑，之后在 App「设置 → 已绑定电脑」里随时切换（切换时 App 自动断开旧连接并重连到所选电脑）。
 
 **从源码安装（开发/自定义环境）**
 
@@ -135,9 +135,9 @@ $env:DSH_RELEASE_KEY_PASSWORD = "<key 密码>"
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.ps1 `
-  -Version "0.5.4" `
+  -Version "0.6.0" `
   -NodeExe "C:\path\to\node.exe"
-# 产物：安装包\zhangzhong-dsh-pc-0.5.4-win-x64.zip 与 .sha256
+# 产物：安装包\zhangzhong-dsh-pc-0.6.0-win-x64.zip 与 .sha256
 ```
 
 发布包内包含桥代码、`runtime\node.exe`、安装器、看门狗、配对助手、离线引导页与 MIT 二维码生成库；目标机器只需 Windows 10/11 x64 + 已安装登录的 DeepSeek Harness + 可达的自建 Relay。
@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.
 ## 测试
 
 ```powershell
-# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E / 配对助手回归（61 项）
+# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E / 配对助手 / 多通道回归（64 项）
 node --test --test-concurrency=1 源码\bridge\test\*.test.mjs
 
 # Relay：本地安全与性能压测（使用临时端口与临时数据目录）
@@ -183,7 +183,7 @@ python 源码\relay\audit_relay.py
 - [使用说明](docs/usage.md)
 - [连接方式备选指南](docs/connections.md)
 - [安全与性能审计（v0.3.0）](docs/security-audit.md)
-- [CHANGELOG.md](CHANGELOG.md)（当前 v0.5.4）
+- [CHANGELOG.md](CHANGELOG.md)（当前 v0.6.0）
 - [路线图与已知限制](docs/roadmap.md)
 
 ## 安全与已知限制
@@ -193,7 +193,7 @@ python 源码\relay\audit_relay.py
 当前已知限制（详见 [docs/roadmap.md](docs/roadmap.md)）：
 
 - 手机端权限面板只收紧不放宽：`workspace-write` / `danger-full-access` 仍需在桌面端切换；未知权限状态只允许先收紧到 `read-only`。
-- 多电脑为“手机保存多台电脑档案并切换”，Relay 仍为单桥单设备通道，尚不支持多台电脑同时在线。
+- 多台电脑同时在线需要三端均为 0.6.0+ 并且每台电脑的 `channelId` 不同（新装安装器会自动生成；旧配置升级后保持“旧版默认通道”，需要第二台旧电脑手动在其 `config.json` 设置独立 `channelId` 并重新用手机配对）；同一 `channelId` 仍只允许一台桥在线，重复时会触发 4002 冲突退出防护。
 - 仅支持图片上传（最多 4 张）；文件类上传、局域网直连、P2P 打洞、系统级推送尚未实现。
 - E2E 加密需要 App、PC 桥、Relay 均为 0.4.0+；与旧版 Relay 配对时保留无公钥兼容路径（明文由 TLS 保护），建议三端同步升级。
 - 自适应布局已覆盖窄屏/宽屏/横屏的响应式约束，但尚未在全部真机分辨率与 1.3–1.5 倍字体下逐一截图回归。

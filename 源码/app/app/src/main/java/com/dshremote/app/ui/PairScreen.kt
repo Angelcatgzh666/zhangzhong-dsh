@@ -198,7 +198,8 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
                         if (token.isEmpty()) throw LinkException("BAD_RESPONSE", "配对响应缺少令牌")
                         val bridgePub = res.optString("bridgePublicKey", "").takeIf { com.dshremote.app.E2e.isValidPublicKey(it) }
                         val pcName = res.optString("bridgeName", "").ifBlank { "电脑" }
-                        if (Prefs.saveNewProfile(ctx, pcName, token, httpBase, deviceName, bridgePub) == null) {
+                        val channelId = res.optString("channelId", "")
+                        if (Prefs.saveNewProfile(ctx, pcName, token, httpBase, deviceName, bridgePub, channelId) == null) {
                             throw LinkException("VAULT_FAILED", "系统密钥库不可用，无法安全保存令牌，请重试")
                         }
                         onPaired()

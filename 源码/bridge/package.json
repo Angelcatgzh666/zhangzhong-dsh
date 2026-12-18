@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-bridge",
-  "version": "0.5.4",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "PC 侧桥：托管 DSH SDK 运行时、投影会话历史、为手机端提供审批/提问/图片/通知能力",
@@ -12,6 +12,6 @@
     "doctor": "node cli.mjs doctor",
     "pair-ui": "node cli.mjs pair-ui",
     "test:store": "node cli.mjs sessions",
-    "test": "node --test --test-concurrency=1 test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs test/risk.test.mjs test/permission.test.mjs test/e2e.test.mjs test/pair-ui.test.mjs"
+    "test": "node --test --test-concurrency=1 test/orchestrator.test.mjs test/store-registry.test.mjs test/features.test.mjs test/security.test.mjs test/risk.test.mjs test/permission.test.mjs test/e2e.test.mjs test/pair-ui.test.mjs test/conflict.test.mjs test/channel.test.mjs"
   }
 }

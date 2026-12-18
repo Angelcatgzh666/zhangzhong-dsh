@@ -17,6 +17,7 @@ param(
   [string]$DshInstallDir = $env:DSH_INSTALL_DIR,
   [string]$InstallDir = "",
   [string]$ConfigDir = "",
+  [string]$ChannelId = "",
   [switch]$NoStartup,
   [switch]$NoStart,
   [switch]$NoBrowser,
@@ -97,9 +98,28 @@ if ($srcFull -ne $dstFull) {
 $mobileDir = $ConfigDir
 New-Item -ItemType Directory -Force -Path $mobileDir | Out-Null
 $cfgFile = Join-Path $mobileDir "config.json"
+$oldCfg = $null
+if (Test-Path -LiteralPath $cfgFile) {
+  try { $oldCfg = Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json } catch { $oldCfg = $null }
+}
+# 多电脑隔离：新装自动生成独立通道；升级保留原通道；旧版无 channelId 配置保持默认通道（已配对手机不受影响）
+$resolvedChannel = ""
+if ($ChannelId) {
+  $resolvedChannel = $ChannelId.Trim()
+} elseif ($oldCfg -ne $null -and ($oldCfg.PSObject.Properties.Name -contains "channelId")) {
+  $resolvedChannel = [string]$oldCfg.channelId
+} elseif ($oldCfg -ne $null) {
+  $resolvedChannel = ""
+} else {
+  $resolvedChannel = "pc-" + ([guid]::NewGuid().ToString("N").Substring(0, 12))
+}
+if ($resolvedChannel -and ($resolvedChannel -notmatch '^[A-Za-z0-9._-]{1,64}$')) {
+  Fail "ChannelId must be 1-64 chars of letters, digits, dot, underscore or dash."
+}
 $cfg = @{
   relayUrl = $RelayUrl.Trim().TrimEnd("/")
   bridgeToken = $BridgeToken
+  channelId = $resolvedChannel
   workspace = $Workspace
   dshInstallDir = $DshInstallDir
   approvalTimeoutSec = 120
@@ -145,7 +165,7 @@ if (-not $NoShortcut) {
     $lnk.Arguments = '"' + $pairUiVbs + '"'
     $lnk.WorkingDirectory = $InstallDir
     $lnk.IconLocation = "$installedNode,0"
-    $lnk.Description = "ZhongDsh 配对助手（同时启动本机桥，让这台电脑接管手机连接）"
+    $lnk.Description = "ZhongDsh 配对助手（同时启动本机桥；每台电脑独立通道，手机可同时保存并切换多台电脑）"
     $lnk.Save()
   } catch {
     Write-Host "[zhongdsh] WARNING: could not create desktop shortcut: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -161,6 +181,9 @@ if (-not $NoStartup) {
 
 Write-Host "[zhongdsh] Bridge installed to $InstallDir"
 Write-Host "[zhongdsh] Config written to $cfgFile"
+$channelLabel = "legacy-default"
+if ($resolvedChannel) { $channelLabel = $resolvedChannel }
+Write-Host "[zhongdsh] Channel: $channelLabel"
 Write-Host "[zhongdsh] DSH install dir: $DshInstallDir"
 if (-not $NoStart) {
   Write-Host "[zhongdsh] Starting bridge via hidden watchdog..."

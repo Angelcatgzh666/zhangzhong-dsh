@@ -31,7 +31,7 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
 - 页面：配对页、会话列表、聊天页、额度与用量页、设置。
 - 前台服务 `LinkService` 保持 WebSocket 连接；收到审批/提问/完成事件时发通知。
 - 设备令牌与 E2E 私钥存 AndroidKeyStore（AES-GCM）；Keystore 异常时拒绝保存，不回退明文。禁用明文 HTTP（`usesCleartextTraffic=false`）。
-- 不内置任何服务器地址：中转地址由用户在配对页输入；可保存多台电脑档案并切换。
+- 不内置任何服务器地址：中转地址由用户在配对页输入；可保存多台电脑档案并切换，同一电脑（Relay + `channelId`）重新配对时覆盖旧档案。
 - 0.4.0 起与 PC 桥做端到端加密（ECDH P-256 + HKDF-SHA256 + AES-256-GCM），应用层只收发密文信封。
 
 ### 2.2 PC Bridge（`源码/bridge`）
@@ -45,16 +45,16 @@ PC Bridge（Node ESM，`node cli.mjs serve`）
 ### 2.3 Relay（`源码/relay`）
 
 - 单文件 `relay.py`，Python 3 标准库 asyncio，同端口提供 HTTP API 与 WebSocket。
-- 房间模型：一次部署 = 一个主桥（`bridgeToken`）+ 至多一台已配对设备（服务端只存 `deviceToken` 的 SHA-256）。
+- 多通道路由模型：一次部署 = 一个主 `bridgeToken` + 多个 `channelId` 通道；每个通道独立保存一台电脑的桥连接、一台已配对设备（服务端只存 `deviceToken` 的 SHA-256）、当前配对码与离线队列。不同通道互不驱逐、请求与队列互相隔离，`deviceToken` 哈希全通道查找所属通道。
 - 接口：
   - `GET /api/dsh-relay/v1/health`：只返回 `{"ok": true}`；
-  - `GET /api/dsh-relay/v1/status`：需 `bridgeToken`，返回桥/设备在线状态与队列长度；
-  - `POST /pair`：校验 8 位一次性配对码，颁发 `deviceToken`；
-  - `POST /unpair`：需 `bridgeToken`，吊销设备并断开连接；
-  - `GET /api/dsh-relay/v1/ws`：WebSocket，首帧按 `role: bridge | device` 鉴权。
-- 安全：配对按真实 IP + 全局双桶限速，连续失败锁定；WS 单 IP 与全局连接数上限；默认拒绝浏览器 Origin；离线队列不保存消息标题与正文；0.4.0 起只转发与排队 E2E 密文，配对与鉴权时交换双方公钥。
+  - `GET /api/dsh-relay/v1/status[?channel=<id>]`：需 `bridgeToken`，返回指定通道（默认旧版通道）的桥/设备在线状态与队列长度；
+  - `POST /pair`：校验 8 位一次性配对码（在所有通道的活跃配对码中按哈希定位），颁发 `deviceToken` 并返回 `channelId`、`bridgeName`、`bridgePublicKey`；
+  - `POST /unpair[?channel=<id>]`（或 `X-DSH-Channel` 头）：需 `bridgeToken`，只吊销指定通道设备并断开其连接；
+  - `GET /api/dsh-relay/v1/ws`：WebSocket，首帧按 `role: bridge | bridge-ctl | device` 鉴权；桥与 `bridge-ctl` 携带 `channel`，设备凭 `deviceToken` 自动定位通道。
+- 安全：配对按真实 IP + 全局双桶限速，连续失败锁定；WS 单 IP 与全局连接数上限；默认拒绝浏览器 Origin；离线队列不保存消息标题与正文；0.4.0 起只转发与排队 E2E 密文，配对与鉴权时交换双方公钥；非法 `channelId` 拒绝（仅允许 1–64 位字母数字与 `._-`）。
 - 反向代理：`DSH_RELAY_TRUSTED_PROXIES`（CIDR 白名单）控制是否采信 `X-Real-IP` / `X-Forwarded-For`，防止直连伪造头绕过限速。
-- 部署：Docker Compose + Caddy 模板，或 systemd + Nginx 模板。数据目录保存 `state.json`（token 哈希、配对码哈希、离线队列）与日志，不保存会话正文。
+- 部署：Docker Compose + Caddy 模板，或 systemd + Nginx 模板。数据目录保存 `state.json`（`version: 2` 的 `channels` 映射，旧单通道文件启动时自动迁移到默认通道；含 token 哈希、配对码哈希、离线队列）与日志，不保存会话正文。
 
 ### 2.4 DSH 无头运行时
 

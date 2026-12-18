@@ -77,6 +77,8 @@ jobs:
           & "$stage\install\install-windows.ps1" -RelayUrl "https://relay.example.invalid/api/dsh-relay/v1" -BridgeToken "test-token-1234567890abcdef" -InstallDir $inst -ConfigDir $cfgDir -SkipDshCheck -NoStartup -NoStart -NoBrowser -NoShortcut
           if (!(Test-Path "$inst\watchdog.vbs")) { throw "watchdog.vbs missing" }
           if (!((Get-Content "$inst\watchdog.vbs" -Raw) -match 'runtime\\node\.exe')) { throw "watchdog not using bundled runtime" }
+          $cfg = Get-Content "$cfgDir\config.json" -Raw | ConvertFrom-Json
+          if (-not $cfg.channelId -or $cfg.channelId -notmatch '^[A-Za-z0-9._-]{1,64}$') { throw "config channelId missing or invalid" }
           $env:DSH_MOBILE_HOME = $cfgDir
           $raw = & "$inst\runtime\node.exe" "$inst\cli.mjs" doctor --json
           $report = ($raw -join "`n") | ConvertFrom-Json

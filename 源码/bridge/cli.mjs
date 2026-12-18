@@ -131,6 +131,7 @@ async function cmdServe() {
   const cfg = loadConfig();
   logLine(`配置文件: ${CONFIG_FILE}`);
   logLine(`中转地址: ${cfg.relayUrl}`);
+  logLine(`本机通道: ${cfg.channelId || "旧版默认"}`);
   logLine(`工作区: ${cfg.workspace}`);
   const bridge = await startBridge(cfg, { logger: (s) => logLine(s) });
   bridge.orchestrator.on("event", (name, data) => {
@@ -213,7 +214,8 @@ async function cmdPairUi() {
 async function cmdUnpair() {
   const cfg = loadConfig();
   const base = cfg.relayUrl.replace(/^ws/i, "http").replace(/\/ws(\?.*)?$/, "");
-  const res = await fetch(`${base}/unpair`, {
+  const unpairUrl = cfg.channelId ? `${base}/unpair?channel=${encodeURIComponent(cfg.channelId)}` : `${base}/unpair`;
+  const res = await fetch(unpairUrl, {
     method: "POST",
     headers: { authorization: `Bearer ${cfg.bridgeToken}` },
   });
