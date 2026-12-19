@@ -1,5 +1,7 @@
 package com.dshremote.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,14 +38,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import com.dshremote.app.LinkClient
 import com.dshremote.app.LinkException
 import com.dshremote.app.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
@@ -53,12 +54,14 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
     var deviceName by remember { mutableStateOf("Android-" + Build.MODEL) }
     var busy by remember { mutableStateOf(false) }
     var qrBusy by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    val qrUri = remember { mutableStateOf<Uri?>(null) }
     val scope = rememberCoroutineScope()
     val decodeQr: (Uri, Boolean) -> Unit = { uri, fromGallery ->
         qrBusy = true
         error = null
+        notice = null
         scope.launch {
             try {
                 val decoded = withContext(Dispatchers.IO) {
@@ -69,12 +72,13 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
                     error = if (fromGallery) {
                         "这张图片里没有识别到掌中DSH配对二维码，请换一张包含完整二维码的清晰照片或截图"
                     } else {
-                        "未识别到掌中DSH配对二维码，请对准电脑配对页面上的二维码重拍"
+                        "未识别到掌中DSH配对二维码，请对准电脑配对页面上的二维码重试"
                     }
                 } else {
                     base = Prefs.normalizeHttpBase(decoded.relay)
                     code = decoded.code
                     error = null
+                    notice = "已识别配对信息，请点击“连接并配对”"
                 }
             } catch (e: Exception) {
                 error = "二维码识别失败：${e.message ?: e.javaClass.simpleName}"
@@ -83,27 +87,25 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
             }
         }
     }
-    val qrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (!ok) return@rememberLauncherForActivityResult
-        val uri = qrUri.value
-        if (uri == null) {
-            error = "未拿到二维码照片"
-            return@rememberLauncherForActivityResult
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            error = null
+            notice = null
+            scanning = true
+        } else {
+            error = "未授予相机权限，无法实时扫码；可在下方手动填写，或使用“从相册选择二维码”"
         }
-        decodeQr(uri, false)
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) decodeQr(uri, true)
     }
     val launchQrScan: () -> Unit = {
-        try {
-            val file = File(ctx.cacheDir, "camera/qr_${System.currentTimeMillis()}.jpg")
-            file.parentFile?.mkdirs()
-            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
-            qrUri.value = uri
-            qrLauncher.launch(uri)
-        } catch (e: Exception) {
-            error = e.message ?: "无法打开相机"
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            error = null
+            notice = null
+            scanning = true
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
     }
     val launchQrGallery: () -> Unit = {
@@ -112,6 +114,20 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
         } catch (e: Exception) {
             error = e.message ?: "无法打开相册"
         }
+    }
+
+    if (scanning) {
+        QrScannerScreen(
+            onDetected = { decoded ->
+                base = Prefs.normalizeHttpBase(decoded.relay)
+                code = decoded.code
+                error = null
+                notice = "已识别配对信息，请点击“连接并配对”"
+                scanning = false
+            },
+            onCancel = { scanning = false },
+        )
+        return
     }
 
     Column(
@@ -127,7 +143,7 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
         Spacer(Modifier.height(24.dp))
         Text("掌中DSH", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
-            "把手机和常开的电脑端配对：先在电脑上双击 “ZhongDsh Pair Helper” 生成配对码（5 分钟内有效），再扫描页面二维码（也可从相册选择二维码照片或截图），或手动填写下方信息。",
+            "把手机和常开的电脑端配对：先在电脑上双击 “ZhongDsh Pair Helper” 生成配对码（5 分钟内有效），再点下方“扫描电脑上的二维码”，将摄像头对准电脑页面上的二维码，识别后会自动填入中转地址和配对码；也可从相册选择二维码照片或截图，或手动填写下方信息。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -172,6 +188,9 @@ fun PairScreen(onPaired: () -> Unit, onCancel: (() -> Unit)? = null) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        notice?.let {
+            Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
