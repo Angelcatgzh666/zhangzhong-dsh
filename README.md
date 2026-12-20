@@ -135,9 +135,9 @@ $env:DSH_RELEASE_KEY_PASSWORD = "<key 密码>"
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.ps1 `
-  -Version "0.6.2" `
+  -Version "0.6.3" `
   -NodeExe "C:\path\to\node.exe"
-# 产物：安装包\zhangzhong-dsh-pc-0.6.2-win-x64.zip 与 .sha256
+# 产物：安装包\zhangzhong-dsh-pc-0.6.3-win-x64.zip 与 .sha256
 ```
 
 发布包内包含桥代码、`runtime\node.exe`、安装器、看门狗、配对助手、离线引导页与 MIT 二维码生成库；目标机器只需 Windows 10/11 x64 + 已安装登录的 DeepSeek Harness + 可达的自建 Relay。
@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File 源码\bridge\install\build-pc-release.
 ## 测试
 
 ```powershell
-# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E / 配对助手 / 多通道回归（64 项）
+# PC 桥：单元 / 安全 / 权限 / 高危识别 / E2E / 配对助手 / 多通道 / 重连回归（65 项）
 node --test --test-concurrency=1 源码\bridge\test\*.test.mjs
 
 # Relay：本地安全与性能压测（使用临时端口与临时数据目录）
@@ -183,7 +183,7 @@ python 源码\relay\audit_relay.py
 - [使用说明](docs/usage.md)
 - [连接方式备选指南](docs/connections.md)
 - [安全与性能审计（v0.3.0）](docs/security-audit.md)
-- [CHANGELOG.md](CHANGELOG.md)（当前 v0.6.2）
+- [CHANGELOG.md](CHANGELOG.md)（当前 v0.6.3）
 - [路线图与已知限制](docs/roadmap.md)
 
 ## 安全与已知限制

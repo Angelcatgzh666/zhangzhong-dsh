@@ -113,6 +113,7 @@ export class RelayClient extends EventEmitter {
       timer.unref?.();
 
       ws.addEventListener("open", () => {
+        if (this.ws !== ws) return;
         try {
           const auth = { type: "auth", role: this.role, token: this.token, name: this.name };
           if (this.channel) auth.channel = this.channel;
@@ -128,6 +129,7 @@ export class RelayClient extends EventEmitter {
       });
 
       ws.addEventListener("message", (ev) => {
+        if (this.ws !== ws) return;
         let msg;
         try {
           msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
@@ -169,9 +171,16 @@ export class RelayClient extends EventEmitter {
 
       ws.addEventListener("close", (ev) => {
         clearTimeout(timer);
+        if (this.ws !== ws) {
+          if (!settled) {
+            settled = true;
+            reject(new Error(`连接被关闭（code=${ev.code}）`));
+          }
+          return;
+        }
         const wasAuthed = this.authed;
         this.authed = false;
-        if (this.ws === ws) this.ws = null;
+        this.ws = null;
         if (!settled) {
           settled = true;
           reject(new Error(`连接被关闭（code=${ev.code}）`));
@@ -198,12 +207,17 @@ export class RelayClient extends EventEmitter {
       });
     }).finally(() => {
       this._connectPromise = null;
+      // Node 内置 WebSocket 在 CONNECTING 阶段 close() 后可能不触发 close 事件；
+      // 因此不能只依赖 close 事件重连，任何非致命连接失败都在这里兜底调度重连。
+      if (this.autoReconnect && !this._closed && !this._fatal && !this.isConnected()) {
+        this._scheduleReconnect();
+      }
     });
     return this._connectPromise;
   }
 
   _scheduleReconnect() {
-    if (this._closed || this._fatal || this._reconnectTimer) return;
+    if (this._closed || this._fatal || this._reconnectTimer || this.isConnected()) return;
     const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(this._attempts, 5));
     this._attempts += 1;
     this._reconnectTimer = setTimeout(() => {

@@ -2,6 +2,17 @@
 
 本项目的显著变更记录于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.6.3] - 2026-12-20
+
+### Fixed
+
+- PC 桥首次连接 Relay 超时后不再卡死：Node 内置 WebSocket 在 `CONNECTING` 阶段调用 `close()` 后可能不触发 `close` 事件，旧逻辑只在 `close` 事件里调度重连，导致桥进程虽在运行却永久离线（此时双击桌面“连接助手”也会因看门狗认为桥进程仍存活而不重启）。现于连接 Promise 失败时统一兜底调度自动重连，并忽略已被替换的旧 WebSocket 迟到事件，避免打断恢复后的新连接。
+- 新增 `reconnect.test.mjs` 回归测试覆盖“连接超时且无 close 事件仍自动重连、旧连接事件不影响新连接”。
+
+### Changed
+
+- 客户端包版本升至 `0.6.3`：App `versionCode 13` / `versionName 0.6.3`（代码与 0.6.2 一致）、PC bridge `0.6.3`；Relay 保持 `0.6.0`（多通道协议无变化）。
+
 ## [0.6.2] - 2026-12-19
 
 ### Added

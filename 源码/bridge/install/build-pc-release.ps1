@@ -5,7 +5,7 @@
     powershell -ExecutionPolicy Bypass -File build-pc-release.ps1 -Version 0.4.0 -NodeExe C:\path\to\node.exe
 #>
 param(
-  [string]$Version = "0.6.2",
+  [string]$Version = "0.6.3",
   [Parameter(Mandatory = $true)][string]$NodeExe,
   [string]$OutDir = "",
   [string]$NodeLicense = "",
